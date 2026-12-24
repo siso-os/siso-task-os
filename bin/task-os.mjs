@@ -13,7 +13,7 @@ import { DISTANCE_WORDS, STATES } from '../src/state.mjs'
 const HELP = `task-os: every open piece of work, read from where it already happens. Nobody has to keep it up to date.
 
   task-os                       what got lost, what waits on you, what is moving
-  task-os list [words]          everything open, or what has these words (--state lost, --json)
+  task-os [list] [words]        everything open, or what has these words (--state lost, --json)
   task-os show T-12             what was asked, in whose words, and every place it stands
   task-os goals                 the goals, near to far, and how far off each is guessed to be
   task-os add "<title>"         write one down (--distance now|month|year|ten|hundred)
@@ -29,7 +29,10 @@ const HELP = `task-os: every open piece of work, read from where it already happ
 
 Several houses on one machine: --house <name>. What is read, and from where: house.json (docs/HOUSE.md).`
 
-const { values: flag, positionals: [verb, ...rest] } = parseArgs({ allowPositionals: true, options: Object.fromEntries(['house', 'state', 'distance', 'who', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote'].map((name) => [name, { type: 'string' }]).concat(['json', 'help', 'force', 'version', 'follow'].map((name) => [name, { type: 'boolean' }]))) })
+const { values: flag, positionals: said } = parseArgs({ allowPositionals: true, options: Object.fromEntries(['house', 'state', 'distance', 'who', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote'].map((name) => [name, { type: 'string' }]).concat(['json', 'help', 'force', 'version', 'follow'].map((name) => [name, { type: 'boolean' }]))) })
+// Words that are no verb are looked for: "task-os phone test" is "task-os list phone test". With a T-12 behind it, it was a verb spelt wrong.
+const VERBS = ['list', 'show', 'goals', 'add', 'take', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'gather', 'guess', 'serve', 'mcp', 'demo', 'init', 'help']
+const [verb, ...rest] = said.length && !VERBS.includes(said[0]) && !said.some((word) => /^T-\d+$/i.test(word)) ? ['list', ...said] : said
 const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) : value), by = flag.by ?? process.env.TASK_OS_BY ?? 'command line'
 async function main() {
   if (flag.help || verb === 'help') return print(HELP)
