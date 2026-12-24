@@ -45,3 +45,12 @@ test('the chat it was asked in does not count as later news, and a long answer i
   assert.match(checkQuestion([{ work: { title: 'x', asked_at: '2026-12-18T00:00:00Z' }, lines: [] }], { person: 'Mara' }), /nothing later speaks of it/)
 })
 test('a chat that may no longer be read keeps what was found in it', async () => { const house = world('Nothing about it here, only the weather and the tide tables.'), { store } = await round(house, [{ n: 1, now: 'open' }]); house.sources[0].never = 'boat list'; store.run("delete from kept where what = 'seen'"); assert.equal((await round(house, [], store, now + 1000)).all[0].state, 'lost') })
+test('a change closed with a note that it landed another way is shown to the check, found by the number the work names', async () => {
+  const store = openStore(':memory:'), house = world('Nothing about it here, only the weather and the tide tables for tomorrow.')
+  store.run("insert into place (source, ref, title, url, state, moved_at, seen_at, facts) values ('github', 'quay/boats!852', 'Prices first', 'https://git.example/852', 'shut', '2026-12-19T09:00:00.000Z', '2026-12-24T11:00:00.000Z', ?)", JSON.stringify({ last: 'Landed on main inside #925.' }))
+  store.run("insert into place (source, ref, title, url, state, moved_at, seen_at, facts) values ('github', 'quay/boats!1852', 'A stranger', null, 'shut', '2026-12-19T09:00:00.000Z', '2026-12-24T11:00:00.000Z', '{}')")
+  const named = { ...left, left: [{ ...left.left[0], left: '#852 is not merged yet.' }] }, seen = []
+  await gather(store, house, { now, ask: async (question) => { if (question.startsWith('Below is a chat')) return named; if (question.startsWith('Two lists')) return []; seen.push(question); return [{ n: 1, now: 'done', by: 'L1' }] } })
+  assert.match(seen[0], /L1: \[2026-12-19\] change quay\/boats#852 was closed without a merge: Prices first\. Its last note: Landed on main inside #925\./); assert.doesNotMatch(seen[0], /A stranger/)
+  const all = board(store, house, { now }); assert.equal(all[0].state, 'done'); assert.equal(all[0].proof, 'https://git.example/852')
+})

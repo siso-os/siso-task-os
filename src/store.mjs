@@ -25,7 +25,8 @@ export const mark = (value) => createHash('sha256').update(typeof value === 'str
 export function openStore(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(file)
-  db.exec('pragma journal_mode = wal; pragma busy_timeout = 5000; pragma foreign_keys = on;' + SCHEMA)
+  // The waiting comes first: every line after it may meet another program that is writing.
+  db.exec('pragma busy_timeout = 5000; pragma journal_mode = wal; pragma foreign_keys = on;' + SCHEMA)
   if (file !== ':memory:') fs.chmodSync(file, 0o600)
   // An older file gets the columns it lacks; nothing in it is ever rewritten.
   const there = new Set(db.prepare('pragma table_info(work)').all().map((column) => column.name))
