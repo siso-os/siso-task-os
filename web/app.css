@@ -38,6 +38,7 @@ section { margin-top: 72px } section > h2 { font-size: 28px } section > h2 small
 .row .title { font-weight: 500; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere } .row .title::after { content: ''; position: absolute; inset: 0 } .row .title:hover { color: var(--siso-gold) }
 .row .said { color: var(--siso-muted); font-size: 14px; overflow-wrap: anywhere } .row .facts { color: var(--siso-label); font-size: 13px }
 .row .acts { position: relative; z-index: 1; display: flex; gap: 6px }
+.apps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px }
 .btn { min-height: 36px; padding: 0 14px; border: 0; border-radius: 99px; background: #ffffff12; font-size: 14px; white-space: nowrap; cursor: pointer; transition: background-color .15s } .btn:hover { background: #ffffff24 } .btn[disabled] { opacity: .5 }
 .btn.main { background: var(--siso-accent); color: var(--siso-accent-foreground); font-weight: 600 } .btn.main:hover { background: var(--siso-gold) }
 .more { margin-top: 12px } .fine-line { color: var(--siso-muted); padding: 20px 0; border-top: 1px solid var(--siso-line) }

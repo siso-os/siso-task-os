@@ -24,6 +24,8 @@ const HELP = `task-os: every open piece of work, read from where it already happ
 
   task-os gather                read everything once (--most 60 chats)     task-os guess   guess the goals again
   task-os serve                 the page, on this machine (--port 5495)    task-os mcp     the door for agents
+  task-os app                   the house's own app: makes its screens and keeps them filled (docs/APP.md)
+  task-os app link              a way in for you         task-os app agent <name>   a way in for an agent
   task-os demo                  a made-up harbour, to look around in
   task-os init <name> <folder>  a new house: its settings and database live there, never in the package
 
@@ -31,7 +33,7 @@ Several houses on one machine: --house <name>. What is read, and from where: hou
 
 const { values: flag, positionals: said } = parseArgs({ allowPositionals: true, options: Object.fromEntries(['house', 'state', 'distance', 'who', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote'].map((name) => [name, { type: 'string' }]).concat(['json', 'help', 'force', 'version', 'follow'].map((name) => [name, { type: 'boolean' }]))) })
 // Words that are no verb are looked for: "task-os phone test" is "task-os list phone test". With a T-12 behind it, it was a verb spelt wrong.
-const VERBS = ['list', 'show', 'goals', 'add', 'take', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'gather', 'guess', 'serve', 'mcp', 'demo', 'init', 'help']
+const VERBS = ['list', 'show', 'goals', 'add', 'take', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'gather', 'guess', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
 const [verb, ...rest] = said.length && !VERBS.includes(said[0]) && !said.some((word) => /^T-\d+$/i.test(word)) ? ['list', ...said] : said
 const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) : value), by = flag.by ?? process.env.TASK_OS_BY ?? 'command line'
 async function main() {
@@ -48,7 +50,7 @@ async function main() {
     if (flag.follow) followCode()
     return server(open).listen(port, '127.0.0.1', () => print(`${open.map((one) => one.name).join(' and ')}: http://localhost:${port}`))
   }
-  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'goals', 'gather', 'guess'].includes(verb))) { for (const name of Object.keys(houses())) { const house = openHouse(name); if (!flag.json) print(`\n# ${house.name}`); await one(house) } return }
+  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'goals', 'gather', 'guess', 'app'].includes(verb))) { for (const name of Object.keys(houses())) { const house = openHouse(name); if (!flag.json) print(`\n# ${house.name}`); await one(house) } return }
   return one(openHouse(flag.house))
 }
 /** `serve --follow`: stops when its own code is replaced, so whatever keeps it running starts the new one. */
@@ -65,9 +67,22 @@ async function one(house) {
   if (verb === 'add') return print(`${verbs.add(store, { title: rest.join(' '), distance: flag.distance, goal: flag.goal, who: flag.who, quote: flag.quote, by })} is written down.`)
   if (verb === 'join') return print(show(verbs.join(store, { id: rest[1], into: rest[0], by })))
   if (['done', 'drop', 'later', 'open', 'take', 'split', 'move', 'name'].includes(verb)) return print(show(verbs[verb](store, { id: rest[0], title: rest.slice(1).join(' '), proof: flag.proof, why: flag.why, who: flag.who, distance: flag.distance, by })))
-  if (verb === 'gather') { const report = await gather(store, house, { most: Number(flag.most ?? 60), say: (words) => flag.json || console.error(words) }); print(flag.json ? report : `${report.made} new, ${report.joined} joined, ${report.finished} found finished, in ${Math.round(report.took / 1000)} s.${report.faults.length ? `\nNot read:\n${report.faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`); if (Object.values(report.sources).length && Object.values(report.sources).every((source) => source.fault)) process.exitCode = 1; return }
+  if (verb === 'gather') {
+    const report = await gather(store, house, { most: Number(flag.most ?? 60), say: (words) => flag.json || console.error(words) })
+    // The app comes last, and an app that doesn't answer never spoils the reading.
+    if (house.app) try { const did = await (await import('../src/app.mjs')).appRound(store, house); flag.json || console.error(appSays(did)); report.faults.push(...did.faults) } catch (error) { report.faults.push(`the app: ${error.message}`) }
+    print(flag.json ? report : `${report.made} new, ${report.joined} joined, ${report.finished} found finished, in ${Math.round(report.took / 1000)} s.${report.faults.length ? `\nNot read:\n${report.faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`); if (Object.values(report.sources).length && Object.values(report.sources).every((source) => source.fault)) process.exitCode = 1
+    return
+  }
   if (verb === 'guess') return print(await guess(store, house, { force: flag.force }))
+  if (verb === 'app') {
+    const { agentFile, appRound, linkFor } = await import('../src/app.mjs')
+    if (rest[0] === 'link') return print(await linkFor(house, rest[1]))
+    if (rest[0] === 'agent') { const file = await agentFile(house, rest.slice(1).join(' ')); return print(`${file}\nIts program takes that file, for one: claude --mcp-config ${file}`) }
+    return print(appSays(await appRound(store, house, { force: flag.force })))
+  }
   if (verb === 'mcp') return (await import('../src/mcp.mjs')).listen(store, house)
   throw new Error(`No ${verb}. task-os help`)
 }
+const appSays = (did) => flag.json ? did : `${did.address}: ${did.sent} pieces sent, ${did.taken} taken back, ${did.screens} screens written${did.home ? `, ${did.home} kept at home` : ''}.${did.faults.length ? `\n${did.faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`
 main().catch((error) => { console.error(`task-os: ${error.message}`); process.exitCode = 1 })

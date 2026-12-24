@@ -18,7 +18,8 @@ export async function gather(store, house, { now = Date.now(), ask, most = 60, s
   const reader = ask ?? (house.reader === false ? null : readerOf(house))
   for (const one of reader ? house.sources.filter((source) => source.kind === 'saved-chats') : []) {
     try {
-      const all = await savedChats(one, { now }), stale = all.filter((chat) => store.one("select mark from kept where what = 'seen' and ref = ?", chat.ref)?.mark !== mark(chat.updated)), lot = stale.slice(0, most)
+      const memo = { had: (ref, is) => store.kept('spoke', ref, mark(is)), keep: (ref, is, by) => { if (store.kept('spoke', ref, mark(is)) === undefined) store.keep('spoke', ref, mark(is), by, at) } }
+      const all = await savedChats(one, { now, memo }), stale = all.filter((chat) => store.one("select mark from kept where what = 'seen' and ref = ?", chat.ref)?.mark !== mark(chat.updated)), lot = stale.slice(0, most)
       const read = await each(lot, one.at_once ?? 8, async (chat) => { const got = await readChat(store, house, reader, chat, at); if (!got.empty) putChat(store, one, chat, got, at); store.keep('seen', chat.ref, mark(chat.updated), { about: got.about }, at); return got })
       const bad = read.filter((got) => got.error)
       report.sources[one.id] = { chats: all.length, read: lot.length - bad.length, waiting: stale.length - lot.length + bad.length }

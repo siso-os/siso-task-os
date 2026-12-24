@@ -79,11 +79,17 @@ an answer works too, such as a model on your own machine. [docs/HOUSE.md](docs/H
 
 Agents can use it as an MCP server: `task-os mcp`. They look for work, take it, and finish it with a link that proves it.
 
+## An app that makes its own screens
+
+The page above is for one person. A house can also have an app, for a team and its agents. Task OS reads what is open, decides which parts
+the work falls into, and makes a screen for each. It keeps them filled, and takes back what people and agents change there.
+[docs/APP.md](docs/APP.md) says how. The app is a SISO Business OS, which isn't public yet.
+
 ## Limits
 
 - It reads Claude Code, T3 Code, GitHub, Markdown plans and anything that prints JSON. Other chat apps need a small export first.
 - The first round reads every chat of the last 30 days, 60 a round, so it takes a while and uses your model's limits. After that it only reads what changed.
-- One person's page. It has no accounts and no roles.
+- The page is for one person: no accounts, no roles. The app has both.
 
 MIT. Made by [SISO Labs](https://www.sisolabs.space).
 

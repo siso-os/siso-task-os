@@ -51,29 +51,34 @@ const ofRows = (said) => ({
 })
 
 // ---- T3 Code, for what the archive does not have yet
-function liveChats(one, from) {
-  const db = new DatabaseSync(home(one.live.db ?? T3), { readOnly: true }), shut = fenced({ never: [one.never, one.live.never].filter(Boolean).join('|') })
-  try {
-    const rows = db.prepare(`select t.thread_id ref, t.title, t.updated_at updated, json_extract(t.payload_json, '$.createdAt') made, p.title project from orchestration_v2_projection_threads t join projection_projects p on p.project_id = t.project_id where t.deleted_at is null and t.updated_at > ?`).all(from)
-    const ask = db.prepare(`select role, created_at at, json_extract(payload_json, '$.text') text, json_extract(payload_json, '$.createdBy') by from orchestration_v2_projection_messages where thread_id = ? and streaming = 0 order by created_at, message_id`)
-    return rows.flatMap((row) => {
-      if (shut(`${row.project} ${row.title}`)) return []
-      const all = ask.all(row.ref).filter((one) => one.text?.trim())
-      if (!all.length || all.some((one) => shut(one.text))) return []
-      const said = all.flatMap((one) => (one.role === 'assistant' ? [{ who: 'assistant', at: one.at, text: one.text }] : one.by === 'user' ? [{ who: 'user', at: one.at, text: one.text }] : []))
-      return [{ ...row, typed: said.some((one) => one.who === 'user'), ...ofRows(said) }]
-    })
-  } finally { db.close() }
+/** `memo` remembers who spoke in a chat (a person, only agents, nobody we may read), for as long as it stays unchanged: most are agents' own, and reading them all is slow on a busy disk. */
+function liveChats(one, from, memo) {
+  const open = (what) => { const db = new DatabaseSync(home(one.live.db ?? T3), { readOnly: true }); try { return what(db) } finally { db.close() } }, never = [one.never, one.live.never].filter(Boolean).join('|'), shut = fenced({ never })
+  const rows = open((db) => db.prepare(`select t.thread_id ref, t.title, t.updated_at updated, json_extract(t.payload_json, '$.createdAt') made, p.title project from orchestration_v2_projection_threads t join projection_projects p on p.project_id = t.project_id where t.deleted_at is null and t.updated_at > ?`).all(from))
+  return rows.flatMap((row) => {
+    if (shut(`${row.project} ${row.title}`)) return []
+    let had
+    const said = () => {
+      if (had) return had
+      const all = open((db) => db.prepare(`select role, created_at at, json_extract(payload_json, '$.text') text, json_extract(payload_json, '$.createdBy') by from orchestration_v2_projection_messages where thread_id = ? and streaming = 0 order by created_at, message_id`).all(row.ref)).filter((one) => one.text?.trim())
+      // Looked at on every read, so a word that must stay here keeps the chat shut whatever was remembered.
+      return (had = all.some((one) => shut(one.text)) ? [] : all.flatMap((one) => (one.role === 'assistant' ? [{ who: 'assistant', at: one.at, text: one.text }] : one.by === 'user' ? [{ who: 'user', at: one.at, text: one.text }] : [])))
+    }
+    const is = `${row.updated} ${never}`, by = memo?.had(row.ref, is) ?? (!said().length ? 'nobody' : said().some((one) => one.who === 'user') ? 'person' : 'agent')
+    memo?.keep(row.ref, is, by)
+    // One that stays shut is left out here, so the archive's cleaned copy of it still counts.
+    return by === 'nobody' ? [] : [{ ...row, typed: by === 'person', turns: () => ofRows(said()).turns(), answers: () => ofRows(said()).answers() }]
+  })
 }
 
 /** Every chat of a source since `days` ago, newest first, each once: where two places have it, the newer copy counts. */
-function allChats(one, now) {
+function allChats(one, now, memo) {
   const from = new Date(now - (one.days ?? 30) * DAY).toISOString(), keep = keeps(one), by = new Map(), add = (chat) => { const had = by.get(chat.ref); if (keep(`${chat.project} · ${chat.title}`) && (!had || had.updated < chat.updated)) by.set(chat.ref, chat) }
   for (const chat of one.form === 'claude' ? claudeChats(one, from) : dayChats(one, from)) add(chat)
-  if (one.live) for (const chat of liveChats(one, new Date(now - (one.live.days ?? 3) * DAY).toISOString())) add(chat)
+  if (one.live) for (const chat of liveChats(one, new Date(now - (one.live.days ?? 3) * DAY).toISOString(), memo)) add(chat)
   return [...by.values()].sort((a, z) => (a.updated < z.updated ? 1 : -1))
 }
 /** The chats to read for what was asked. One still going is left alone until it has rested for half an hour, so it is read once and not all day. */
-export const savedChats = (one, { now }) => allChats(one, now).filter((chat) => chat.typed && Date.parse(chat.updated) < now - REST)
+export const savedChats = (one, { now, memo }) => allChats(one, now, memo).filter((chat) => chat.typed && Date.parse(chat.updated) < now - REST)
 /** Every answer in every chat, an agent's own chats too. */
 export const linesOf = (one, { now }) => allChats(one, now).flatMap((chat) => chat.answers().filter((row) => row.text.length > SHORT).map((row) => lineOf(chat, row.at, row.text, one.link)))

@@ -33,6 +33,7 @@ task-os serve                      # the page: http://localhost:5495, every hous
 | `reader` | The program that reads chats: `{ "run": ["program", "argument"], "env": {} }`. It gets a question on stdin and prints an answer. Left out, it is Claude Code with a small model. `false` turns it off, and only the sources that need no model are read |
 | `thinker` | A stronger one, for checking what got finished and for guessing the goals. Left out, the reader does it |
 | `check_hours` | How many hours pass before a lost thing is looked for again. Left out, 6 |
+| `app` | An app of the house's own, with screens it makes itself: [APP.md](APP.md) |
 | `devices` | Your own devices, by their Tailscale names, that may open the page from elsewhere. Left out, only this machine may |
 
 ## Sources
@@ -53,7 +54,7 @@ Every source only reads. `only` and `skip` are patterns for "project · title".
 
 Only what you point the `reader` and the `thinker` at. By default that is Claude Code on your own login: the chats it hasn't read yet, and
 the lines that may show something was finished. With a model that runs on your machine as the `reader`, nothing leaves it. The database is
-readable by your user alone. The page answers this machine, and the devices you name.
+readable by your user alone. An app of the house gets what [APP.md](APP.md) says, and nothing goes there until you add one. The page answers this machine, and the devices you name.
 
 ## Keep it running
 

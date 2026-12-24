@@ -11,11 +11,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 const house = { id: 'quay', name: 'Quay', people: ['Mara'], devices: ['maras-phone'], sources: [] }
-async function open(run) { const store = openStore(':memory:'); verbs.add(store, { title: 'Sort the boats', by: 'Mara' }); const at = server([house], { stores: [store], who: async (ip) => ({ '100.0.0.1': 'maras-phone', '100.0.0.2': 'a-client' })[ip] ?? null }); await new Promise((go) => at.listen(0, '127.0.0.1', go)); const { port } = at.address(); try { await run((options, body) => new Promise((good, bad) => { const req = http.request({ host: '127.0.0.1', port, path: '/api/board', headers: {}, ...options }, (res) => { let text = ''; res.on('data', (part) => (text += part)).on('end', () => good({ status: res.statusCode, text })) }); req.on('error', bad); req.end(body) }), port, store) } finally { at.close(); at.closeAllConnections() } }
+async function open(run, more = {}) { const store = openStore(':memory:'); verbs.add(store, { title: 'Sort the boats', by: 'Mara' }); const at = server([{ ...house, ...more }], { stores: [store], run: async () => ({ stdout: 'https://quay.example/#/door/once' }), who: async (ip) => ({ '192.0.2.1': 'maras-phone', '192.0.2.2': 'a-client' })[ip] ?? null }); await new Promise((go) => at.listen(0, '127.0.0.1', go)); const { port } = at.address(); try { await run((options, body) => new Promise((good, bad) => { const req = http.request({ host: '127.0.0.1', port, path: '/api/board', headers: {}, ...options }, (res) => { let text = ''; res.on('data', (part) => (text += part)).on('end', () => good({ status: res.statusCode, text })) }); req.on('error', bad); req.end(body) }), port, store) } finally { at.close(); at.closeAllConnections() } }
 
 test('its own devices get in, a client’s laptop on the same network does not, nor does a made-up host', () => open(async (get) => {
-  assert.equal((await get({})).status, 200); assert.equal((await get({ headers: { 'x-forwarded-for': '100.0.0.1' } })).status, 200)
-  for (const headers of [{ 'x-forwarded-for': '100.0.0.2' }, { 'x-forwarded-for': '9.9.9.9' }, { 'x-forwarded-for': '100.0.0.2, 100.0.0.1' }, { host: 'evil.example' }]) assert.equal((await get({ headers })).status, 403, JSON.stringify(headers))
+  assert.equal((await get({})).status, 200); assert.equal((await get({ headers: { 'x-forwarded-for': '192.0.2.1' } })).status, 200)
+  for (const headers of [{ 'x-forwarded-for': '192.0.2.2' }, { 'x-forwarded-for': '9.9.9.9' }, { 'x-forwarded-for': '192.0.2.2, 192.0.2.1' }, { host: 'evil.example' }]) assert.equal((await get({ headers })).status, 403, JSON.stringify(headers))
 }))
 test('only the page changes things, and not outside its folder', () => open(async (get, port, store) => {
   const does = (headers, body = { house: 'quay', verb: 'done', id: 'T-1' }) => get({ method: 'POST', path: '/api/do', headers: { 'content-type': 'application/json', host: `localhost:${port}`, ...headers } }, JSON.stringify(body)), origin = `http://localhost:${port}`
@@ -40,3 +40,9 @@ test('words that are no verb are looked for, and a verb spelt wrong is said', as
   assert.match(go('boat', 'list'), /Sort the boat list/); assert.doesNotMatch(go('boat', 'list'), /Paint/); assert.match(spawnSync(process.execPath, ['--no-warnings', bin, 'shwo', 'T-1'], { env, encoding: 'utf8' }).stderr, /No shwo/)
   fs.rmSync(folder, { recursive: true, force: true })
 })
+test('the page gives its own devices a way in to the app, and nobody else', () => open(async (get, port) => {
+  const ask = (headers = {}) => get({ method: 'POST', path: '/api/app', headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}`, host: `127.0.0.1:${port}`, ...headers } }, JSON.stringify({ house: 'quay' }))
+  assert.deepEqual(JSON.parse((await ask()).text), { url: 'https://quay.example/#/door/once' })
+  assert.equal((await ask({ origin: 'https://evil.example' })).status, 403); assert.equal((await ask({ 'x-forwarded-for': '192.0.2.2' })).status, 403)
+  assert.equal(JSON.parse((await get({})).text).houses[0].app, true)
+}, { app: { link: ['way-in'] } }))
