@@ -51,6 +51,11 @@ function distances(works) {
       aims[id].length > 0 && el('span', { class: 'aims' }, aims[id].map((title) => el('span', {}, title))), el('span', { class: 'dots', 'aria-hidden': 'true' }, here.map((one) => el('i', { color: one.state }))), el('span', { class: 'name' }, name), el('span', { class: 'many' }, [here.length ? `${here.length} open` : null, lost ? `${lost} lost` : null, aims[id].length && !here.length ? many(aims[id].length, 'goal') : null].filter(Boolean).join(', ') || 'Nothing yet'))
   })), told]
 }
+/** The app of a house, signed in: the way in is made now, works once, and is never shown. */
+async function enter(one, button) {
+  button.disabled = true
+  try { const res = await fetch('/api/app', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ house: one.id }) }), got = await res.json(); if (!res.ok) throw new Error(got.error); location.href = got.url } catch (error) { say(error.message) } finally { button.disabled = false }
+}
 const faults = () => shown().flatMap((one) => (one.last?.faults ?? []).map((fault) => `${one.name}: ${fault}`))
 const last = () => shown().map((one) => one.last?.at).filter(Boolean).sort()[0]
 
@@ -59,6 +64,7 @@ function today() {
   if (!works.length) return [el('div', { class: 'hero' }, el('h1', {}, 'Nothing read yet.'), el('p', {}, 'Tell house.json where your work happens, then run task-os gather.'))]
   return [el('div', { class: 'hero' }, el('h1', { class: lost.length ? null : 'fine' }, el('em', {}, lost.length ? many(lost.length, 'thing') : 'Nothing'), lost.length ? ' you asked for got lost.' : ' got lost.'),
     el('p', {}, `${lost.length ? 'The chats they were asked in ended, and no issue, person or running chat carries them. ' : ''}${many(works.filter((one) => one.state === 'moving').length, 'thing')} moving, ${week} finished this week.${at ? ` Read ${ago((Date.now() - Date.parse(at)) / 864e5)}.` : ''}`)),
+  shown().some((one) => one.app) && el('div', { class: 'apps' }, shown().filter((one) => one.app).map((one) => el('button', { class: 'btn', onclick: (event) => enter(one, event.currentTarget) }, `Open the ${one.name} app`))),
   faults().length > 0 && el('p', { class: 'fault', role: 'alert' }, `Not everything could be read. ${faults().join(' · ')}`), ...distances(works),
   list('Waits on you', 'Nobody else can do these.', of('you'), 6, true), list('Lost', 'Give one to an agent, or let it go.', of('lost'), 12), list('Just asked', 'In the last day. Nobody has them yet.', of('new'), 6), list('Moving', null, of('moving')), list('Next', 'On the plan, not started.', of('next'), 5), list('Gone quiet', 'On a list somewhere, and nobody has touched them.', of('quiet'), 5), list('Found finished', 'A later answer or a merged change shows these are done. If one is not, open it again.', near.filter((work) => work.shows && work.checked > new Date(Date.now() - 7 * 864e5).toISOString()), 5)]
 }

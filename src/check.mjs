@@ -49,17 +49,19 @@ const ending = (one) => one.state === 'shut' ? `change ${one.ref.replace('!', '#
 
 /** Asks about each piece of work once, and again only when something new is said about it, a few times a day at most. */
 export async function check(store, house, works, ask, each, { now, at, size = 6, hours = house.check_hours ?? 6, say = () => {} }) {
-  const said = sayings(house, { now }), over = store.all("select ref, title, state, moved_at, url, json_extract(facts, '$.last') last from place where work is null and state in ('merged', 'closed', 'done', 'shut') and moved_at is not null"), fresh = []
+  // Reading every answer of every chat is the slow part, so it waits until something has to be looked for.
+  let all; const said = () => (all ??= sayings(house, { now })), over = store.all("select ref, title, state, moved_at, url, json_extract(facts, '$.last') last from place where work is null and state in ('merged', 'closed', 'done', 'shut') and moved_at is not null"), fresh = []
   for (const work of works) {
     // New words are spoken all day. A thing looked at in the last hours waits its turn, so a busy day costs no more than a quiet one.
     if (store.one("select at from kept where what = 'check' and ref = ?", work.id)?.at > new Date(now - hours * 36e5).toISOString()) continue
     const since = work.asked_at ?? work.made_at, not = store.all("select json_extract(facts, '$.chat_ref') chat from place where work = ?", work.id).map((one) => one.chat)
     const ended = [...new Set([...numbered(work, over), ...near(work.title, over.filter((one) => one.moved_at > since), 4, 0.3)])]
-    const lines = [...ended.map((one) => ({ key: one.ref, at: one.moved_at, text: ending(one), url: one.url })), ...said.find(work.title, { since, not }).map((line) => ({ ...line, key: line.ref }))].map((line, n) => ({ ...line, id: `L${n + 1}` }))
+    const lines = [...ended.map((one) => ({ key: one.ref, at: one.moved_at, text: ending(one), url: one.url })), ...said().find(work.title, { since, not }).map((line) => ({ ...line, key: line.ref }))].map((line, n) => ({ ...line, id: `L${n + 1}` }))
     const is = mark([work.title, work.left_over, lines.map((line) => line.key)])
     if (!store.kept('check', work.id, is)) fresh.push({ work: { ...work, asked_at: since }, lines, is })
+    else store.run("update kept set at = ? where what = 'check' and ref = ?", at, work.id)
   }
-  say(`checking ${fresh.length} things against ${said.size} later lines`)
+  say(`checking ${fresh.length} things against ${all?.size ?? 0} later lines`)
   const lots = Array.from({ length: Math.ceil(fresh.length / size) }, (_, n) => fresh.slice(n * size, (n + 1) * size)), found = { done: 0, dropped: 0, yours: 0, asked: fresh.length }
   const asked = await each(lots, 6, async (lot) => {
     const got = await ask(checkQuestion(lot, { person: house.people?.[0] ?? 'the person', yours: house.yours }))
