@@ -34,3 +34,9 @@ test('steps are read as people write them', async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'task-os-')); fs.writeFileSync(path.join(folder, 'plan.md'), '| | Step | When | Who | Today |\n|---|---|---|---|---|\n| 🟡 | **1. One version is ready** | every check is green | Boats | 24 Dec 13:35, nearly |\n| ⬜ | **2. Three good days** | three in a row | Mara | none yet |\n| ✅ | **3. It floats** | it floats | Boats | 1 Dec |\n- [ ] Buy rope\n- [x] Buy paint\n')
   const got = await steps({ id: 'plan', file: 'plan.md', year: 2026 }, { folder }); assert.deepEqual(got.map((one) => [one.ref, one.state, one.facts.started]), [['plan:1', 'open', true], ['plan:2', 'open', false], ['plan:3', 'done', true], ['plan:Buy rope', 'open', undefined], ['plan:Buy paint', 'done', undefined]]); assert.equal(got[0].moved_at, '2026-12-24T13:35:00.000Z'); assert.equal(got[0].facts.who, 'Boats')
 })
+test('words that are no verb are looked for, and a verb spelt wrong is said', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process'), folder = fs.mkdtempSync(path.join(os.tmpdir(), 'task-os-')), env = { ...process.env, TASK_OS_HOUSES: path.join(folder, 'houses.json') }, bin = new URL('../bin/task-os.mjs', import.meta.url).pathname, go = (...args) => execFileSync(process.execPath, ['--no-warnings', bin, ...args], { env, encoding: 'utf8' })
+  go('init', 'quay', path.join(folder, 'quay')); go('add', 'Sort the boat list'); go('add', 'Paint the shed')
+  assert.match(go('boat', 'list'), /Sort the boat list/); assert.doesNotMatch(go('boat', 'list'), /Paint/); assert.match(spawnSync(process.execPath, ['--no-warnings', bin, 'shwo', 'T-1'], { env, encoding: 'utf8' }).stderr, /No shwo/)
+  fs.rmSync(folder, { recursive: true, force: true })
+})
