@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#00030a">
+<meta name="robots" content="noindex">
+<title>Task OS</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="siso-labs.css">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <a class="brand" href="#/"><img src="mark.svg" alt="" width="26" height="26"><b>Task OS</b></a>
+  <nav class="houses" aria-label="House" id="houses"></nav>
+  <nav class="places" aria-label="Places"><a href="#/">Today</a><a href="#/all">Everything</a><a href="#/goals">Goals</a></nav>
+  <label class="find"><span class="sr">Find work</span><input id="find" type="search" placeholder="Find work" autocomplete="off"></label>
+</header>
+<main id="main" tabindex="-1"><p class="wait">Reading…</p></main>
+<div class="toast" role="status" aria-live="polite" id="toast"></div>
+</body>
+</html>

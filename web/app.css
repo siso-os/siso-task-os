@@ -1,0 +1,73 @@
+/* Task OS on the SISO Labs look (siso-labs.css). One light: it turns round what waits on a person. */
+* { box-sizing: border-box; margin: 0 } [hidden] { display: none !important }
+:root { --lost: var(--siso-rose); --you: var(--siso-gold); --moving: var(--siso-accent); --new: #fff; --quiet: #ffffff52; --next: #ffd59a99; --later: #ffffff2e; --done: #2ec46a; --gap: 16px; --wide: 1120px }
+html { background: var(--siso-background); color: var(--siso-foreground); font: 400 15px/1.6 Inter, system-ui, sans-serif; -webkit-text-size-adjust: 100% }
+body { min-height: 100dvh; padding-bottom: env(safe-area-inset-bottom) }
+a { color: inherit; text-decoration: none } button, input, select { font: inherit; color: inherit }
+:focus-visible { outline: 2px solid var(--siso-gold); outline-offset: 3px; border-radius: 8px }
+.sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.skip:focus { position: fixed; z-index: 9; top: 8px; left: 8px; padding: 8px 16px; background: var(--siso-surface); border-radius: 10px }
+h1, h2, h3 { font-family: var(--siso-font-display); font-weight: 600; letter-spacing: -.03em; line-height: 1.08; text-wrap: balance }
+
+.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 20px; padding: 12px max(20px, calc((100vw - var(--wide)) / 2)); background: #00030ae0; backdrop-filter: blur(14px) }
+.brand { display: flex; align-items: center; gap: 10px; min-height: 44px } .brand b { font-weight: 600; letter-spacing: -.01em }
+.houses, .places { display: flex; gap: 4px; padding: 4px; border-radius: 99px; background: #ffffff0d }
+.houses button, .places a { display: grid; place-items: center; min-height: 34px; padding: 0 14px; border: 0; border-radius: 99px; background: none; color: var(--siso-muted); font-size: 14px; cursor: pointer; transition: color .15s, background-color .15s }
+.houses button:hover, .places a:hover { color: #fff } .houses [aria-pressed=true], .places [aria-current] { color: #fff; background: #ffffff1a }
+.find { margin-left: auto } .find input { width: 190px; min-height: 40px; padding: 0 16px; border: 0; border-radius: 99px; background: #ffffff0d } .find input::placeholder { color: var(--siso-label) }
+
+main { width: min(var(--wide), 100% - 40px); margin-inline: auto; padding: 56px 0 96px; outline: none }
+.wait { color: var(--siso-muted) }
+.hero h1 { font-size: clamp(40px, 6.4vw, 76px); letter-spacing: -.045em; max-width: 14ch } .hero h1 em { font-style: normal; color: var(--lost) } .hero h1.fine em { color: var(--done) }
+.hero p { margin-top: 18px; max-width: 58ch; color: var(--siso-muted); font-size: 17px }
+
+/* Every piece of work is one dot, in the column of how far off it is. */
+.far { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; margin-top: 48px }
+.far button { display: flex; flex-direction: column; justify-content: flex-end; min-height: 210px; padding: 0 12px 0 0; border: 0; background: none; text-align: left; cursor: pointer }
+.far .dots { display: flex; flex-wrap: wrap-reverse; align-content: flex-start; gap: 4px; padding-bottom: 14px }
+.far i { width: var(--dot, 9px); height: var(--dot, 9px); border-radius: calc(var(--dot, 9px) / 3); background: var(--c); transition: transform .15s } .far i.lit { transform: scale(1.7) } .far button:hover i { opacity: .9 }
+.far .aims { display: grid; gap: 14px; padding-bottom: 18px; color: var(--siso-muted); font-size: 13.5px; line-height: 1.45 }
+.far .name { padding-top: 12px; border-top: 1px solid var(--siso-line-strong); font-weight: 500 } .far .many { color: var(--siso-label); font-size: 13px }
+.far [aria-pressed=true] .name { border-color: var(--siso-accent); color: var(--siso-gold) }
+.under { display: flex; flex-wrap: wrap; gap: 6px 18px; min-height: 26px; margin-top: 18px; color: var(--siso-label); font-size: 13px } .under span { display: inline-flex; align-items: center; gap: 7px } .under i { width: 9px; height: 9px; border-radius: 3px; background: var(--c) } .under b { color: #fff; font-weight: 500 }
+
+section { margin-top: 72px } section > h2 { font-size: 28px } section > h2 small { margin-left: 8px; color: var(--siso-label); font: 500 15px Inter; letter-spacing: 0 } section > p { margin-top: 6px; color: var(--siso-muted); max-width: 62ch }
+.rows { margin-top: 20px; list-style: none; padding: 0 }
+.row { position: relative; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 4px 16px; align-items: start; padding: 16px 0; border-top: 1px solid var(--siso-line) }
+.row > i { width: 9px; height: 9px; margin-top: 8px; border-radius: 3px; background: var(--c) }
+.row .title { font-weight: 500; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere } .row .title::after { content: ''; position: absolute; inset: 0 } .row .title:hover { color: var(--siso-gold) }
+.row .said { color: var(--siso-muted); font-size: 14px; overflow-wrap: anywhere } .row .facts { color: var(--siso-label); font-size: 13px }
+.row .acts { position: relative; z-index: 1; display: flex; gap: 6px }
+.btn { min-height: 36px; padding: 0 14px; border: 0; border-radius: 99px; background: #ffffff12; font-size: 14px; white-space: nowrap; cursor: pointer; transition: background-color .15s } .btn:hover { background: #ffffff24 } .btn[disabled] { opacity: .5 }
+.btn.main { background: var(--siso-accent); color: var(--siso-accent-foreground); font-weight: 600 } .btn.main:hover { background: var(--siso-gold) }
+.more { margin-top: 12px } .fine-line { color: var(--siso-muted); padding: 20px 0; border-top: 1px solid var(--siso-line) }
+
+/* What waits on a person has the light round it. */
+@property --turn { syntax: '<angle>'; inherits: false; initial-value: 0deg }
+.lit-box { margin-top: 20px; padding: 6px 22px; border-radius: 22px; border: 1px solid transparent; background: linear-gradient(var(--siso-surface), var(--siso-surface)) padding-box, conic-gradient(from var(--turn), #ff6a1a, #ffc24b, #ffffff1f 22%, #ffffff1f 78%, #ff6a1a) border-box; animation: turn 9s linear infinite }
+@keyframes turn { to { --turn: 360deg } } .lit-box .row:first-child { border-top: 0 }
+
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 24px } .pills button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 99px; background: #ffffff0d; color: var(--siso-muted); font-size: 14px; cursor: pointer } .pills [aria-pressed=true] { background: #fff; color: #0b0b0e } .pills b { font-weight: 500; opacity: .65; margin-left: 5px }
+
+.back { display: inline-flex; align-items: center; min-height: 44px; color: var(--siso-muted) } .back:hover { color: #fff }
+.one h1 { margin-top: 8px; font-size: clamp(30px, 4.6vw, 52px); max-width: 22ch; overflow-wrap: anywhere } .one .stand { display: flex; align-items: center; gap: 10px; margin-top: 18px; color: var(--siso-muted) } .one .stand i { width: 11px; height: 11px; border-radius: 4px; background: var(--c) } .one .stand b { color: #fff; font-weight: 500 }
+blockquote { margin-top: 36px; padding-left: 20px; border-left: 2px solid var(--siso-accent); font: 500 clamp(19px, 2.4vw, 25px)/1.4 var(--siso-font-display); letter-spacing: -.02em; max-width: 40ch } blockquote footer { margin-top: 8px; color: var(--siso-label); font: 400 14px Inter; letter-spacing: 0 }
+.one .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 32px } dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px 20px; margin-top: 40px; max-width: 760px } dt { color: var(--siso-label) } dd { margin: 0; overflow-wrap: anywhere } dd a { text-decoration: underline; text-decoration-color: #ffffff40; text-underline-offset: 3px } dd select { min-height: 36px; padding: 0 10px; border: 0; border-radius: 10px; background: #ffffff12 }
+
+section > h2 + .goal { margin-top: 20px } .goal { padding: 28px 0; border-top: 1px solid var(--siso-line) } .goal h3 { font-size: 23px; max-width: 34ch; line-height: 1.2 } .goal .bar { display: flex; gap: 2px; height: 10px; margin-top: 18px; border-radius: 99px; overflow: hidden; background: #ffffff12 } .goal .bar i { background: var(--c) } .goal .facts { margin-top: 10px; color: var(--siso-muted); font-size: 14px }
+.guess { display: flex; align-items: flex-end; gap: 10px; margin-top: 18px } .guess div { display: grid; gap: 4px; justify-items: start; color: var(--siso-label); font-size: 13px } .guess b { color: #fff; font: 600 22px var(--siso-font-display); letter-spacing: -.02em } .guess .old b { color: var(--siso-label); text-decoration: line-through; text-decoration-thickness: 1px } .guess + p { margin-top: 8px; color: var(--siso-muted); font-size: 14px; max-width: 64ch }
+
+.toast { position: fixed; left: 50%; bottom: 32px; z-index: 8; padding: 12px 20px; border-radius: 99px; background: #fff; color: #0b0b0e; font-weight: 500; translate: -50% 20px; opacity: 0; pointer-events: none; transition: opacity .2s, translate .2s } .toast.on { opacity: 1; translate: -50% 0 }
+.fault { margin-top: 24px; padding: 12px 16px; border-radius: 12px; background: #ff2d551f; color: #ffb3c1; font-size: 14px }
+
+@media (max-width: 760px) {
+  main { width: calc(100% - 32px); padding: 28px 0 120px } section { margin-top: 52px }
+  .top { position: static; flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px; background: none; backdrop-filter: none } .houses { margin-left: auto } .houses button { min-height: 36px; padding: 0 12px }
+  .places { position: fixed; z-index: 6; left: 16px; right: 16px; bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: space-between; background: #17181df5; box-shadow: 0 10px 40px #000 } .places a { flex: 1; min-height: 44px }
+  .find { order: 3; width: 100%; margin: 0 } .find input { width: 100%; min-height: 44px; font-size: 16px }
+  /* On a phone the five distances lie under each other, and the dots run the full width. */
+  .far { grid-template-columns: 1fr; gap: 0; margin-top: 28px } .far button { display: grid; grid-template-columns: 1fr auto; align-items: baseline; min-height: 52px; padding: 14px 0; border-top: 1px solid var(--siso-line) }
+  .far .name { order: -2; padding: 0; border: 0 } .far .many { order: -1 } .far .aims, .far .dots { grid-column: 1 / -1; padding: 8px 0 0 } .far .aims { gap: 4px } .far .dots { flex-wrap: wrap; gap: 3px } .far .dots:empty { display: none } .far { --dot: var(--dot-phone, 6px) }
+  .row { grid-template-columns: 9px minmax(0, 1fr) } .row .acts { grid-column: 2; margin-top: 8px } .btn { min-height: 44px } .lit-box { padding: 4px 16px } dl { grid-template-columns: 1fr; gap: 2px } dd { margin-bottom: 14px }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }

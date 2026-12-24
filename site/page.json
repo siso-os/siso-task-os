@@ -1,0 +1,50 @@
+{
+  "name": "Task OS",
+  "url": "https://task-os.sisolabs.space",
+  "repo": "siso-os/siso-task-os",
+  "color": "#ff2d55",
+  "tint": "#ffb3c1",
+  "summary": "finds the work that got lost in your chats with agents",
+  "title": ["Work gets lost in chats.", "This finds it."],
+  "line": "You ask an agent, the chat ends, and nobody finishes. Task OS reads your chats and GitHub and shows what is left. No list to fill in.",
+  "files": ["../src/state.mjs"],
+  "front": {
+    "alt": "A field of small glass blocks, each one thing somebody asked for. A bar of light passes over them. Finished ones turn green, moving ones orange, and the ones nobody finished stand up tall in red.",
+    "note": "Sample work"
+  },
+  "does": {
+    "title": "A list that writes itself",
+    "pictures": [
+      { "title": "It reads where work happens", "words": "Your chats with agents, GitHub, plans, a help desk. Nobody has to write anything down twice.", "alt": "Small blocks fly from four stands, named chats, GitHub, plans and help desk, onto one slab named one list." },
+      { "title": "It checks before it says lost", "words": "It searches every later answer and every merged change for proof that somebody finished it.", "alt": "A red block waits while light passes over a row of later answers. One lights up green, and the red block turns green too." },
+      { "title": "From now to a hundred years", "words": "Each goal gets a guess of how long it takes. A better model guesses again, and the old guess stays.", "alt": "Five steps lead away, from now to a hundred years. A block on the ten-year step moves closer, and leaves a see-through copy at each old guess.", "note": "Sample guesses" }
+    ]
+  },
+  "try": {
+    "title": "Is it lost?",
+    "line": "Pick a piece of work. The answers come from the tool's real rule, running in this page. The work is made up.",
+    "alt": "Six sample pieces of work on stands. Picking one shows whether Task OS calls it lost, moving, quiet, done or waiting on you.",
+    "do": "With JavaScript on, you can pick a sample piece of work here and see what Task OS would call it."
+  },
+  "why": {
+    "title": "Every list we kept by hand died",
+    "words": "We run our work through many coding agents, and we tried one task list after another. Each died the same way: it only worked while everybody remembered to update it. So this one asks nobody. It reads what already happened, works out where each thing stands, and shows your own words beside it."
+  },
+  "install": {
+    "title": "Look around first",
+    "needs": "Free and open source under MIT, for macOS and Linux. It needs Node 22.15. To read chats it uses Claude Code, or any model you choose.",
+    "steps": [
+      { "say": "get it", "run": "git clone https://github.com/siso-os/siso-task-os.git\ncd siso-task-os" },
+      { "say": "look around a made-up harbour, with no AI and nothing of yours in it", "run": "node bin/task-os.mjs demo" },
+      { "say": "make your own, and say in house.json where your work happens", "run": "node bin/task-os.mjs init work ~/my-tasks" },
+      { "say": "read everything once, then open the page", "run": "node bin/task-os.mjs gather\nnode bin/task-os.mjs serve" }
+    ],
+    "prompt": "Set up Task OS for me from https://github.com/siso-os/siso-task-os. Read its README and docs/HOUSE.md first. Find where my work happens on this machine: my agent chats, my GitHub repos and any plans. Show me the list and ask which ones it may read. Then write house.json, run one gather, open the page, and tell me in plain words what got lost."
+  },
+  "more": [
+    { "ask": "What leaves my machine?", "say": "Only what you let the model read. By default that is Claude Code on your own login. With a model that runs on your machine, nothing leaves it." },
+    { "ask": "Can it be wrong?", "say": "Yes, a model does the reading. So each entry carries your own words and a link to its chat, and anything it calls done shows the proof. One button says it isn't." },
+    { "ask": "Does it change my chats or issues?", "say": "No. It only reads them. What you say on the page is kept in its own small database." },
+    { "ask": "Can my agents use it?", "say": "Yes, as an MCP server. They look for work, take it, and can only finish it with a link that proves it." }
+  ]
+}

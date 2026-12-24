@@ -1,0 +1,14 @@
+{
+  "name": "@siso-os/task-os",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Finds the work that got lost in your chats with agents, and shows where everything stands",
+  "license": "MIT",
+  "homepage": "https://task-os.sisolabs.space",
+  "repository": { "type": "git", "url": "git+https://github.com/siso-os/siso-task-os.git" },
+  "keywords": ["task-manager", "ai-agents", "claude-code", "mcp", "github-issues"],
+  "engines": { "node": ">=22.15" },
+  "bin": { "task-os": "bin/task-os.mjs" },
+  "files": ["bin", "src", "web", "docs", "examples", "LICENSE", "README.md"],
+  "scripts": { "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs", "demo": "node bin/task-os.mjs demo" }
+}

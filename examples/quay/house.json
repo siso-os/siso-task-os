@@ -1,0 +1,19 @@
+{
+  "id": "quay",
+  "name": "Quay",
+  "people": ["Mara"],
+  "goals": [
+    { "title": "Anyone can book a boat in a minute, on any phone", "distance": "year" },
+    { "title": "Every harbour on the coast runs on Quay", "distance": "ten" },
+    { "title": "The boats last longer than the people who built them", "distance": "hundred" }
+  ],
+  "reader": false,
+  "sources": [
+    {
+      "id": "work", "kind": "command", "run": ["node", "./work.mjs"],
+      "map": { "ref": "id", "title": "title", "state": "state", "moved_at": "moved", "asked_at": "asked" },
+      "states": { "left": "left", "running": "running", "closed": "closed", "*": "open" },
+      "facts": { "distance": "distance", "kind": "kind", "goal": "goal", "who": "who", "quote": "quote", "left": "left", "needs_person": "needs", "chat": "chat", "chat_ref": "chat" }
+    }
+  ]
+}

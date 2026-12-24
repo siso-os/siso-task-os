@@ -1,0 +1,51 @@
+/* uihub: siso:labs-look @cb7f41e0d4 */
+/* The SISO Labs look on one sheet, for a page, a cover, a slide or a video of our own, in any repo:
+     siso uihub take siso:labs-look <folder>
+   Black, one warm family of colour, big white headings, small plain labels. A client's page uses the client's colours instead.
+   Plain hex on :root, so anything that draws can read it. The values are the live site's: .spk in siso-site/src/page-kit/kit.tsx
+   and section 3 of agency/hq/site/docs/specs/SISO-UI-STANDARD.md. tests/look.test.py fails when they part. */
+@import url("./fonts.css");
+:root {
+  color-scheme: dark;
+  /* ground */
+  --siso-background: #00030a;
+  --siso-surface: #0a0b0f;
+  --siso-line: #ffffff14;
+  --siso-line-strong: #ffffff1f;
+  /* words: headings are white, never grey on black */
+  --siso-foreground: #ffffff;
+  --siso-muted: #ffffff99;
+  --siso-label: #ffffff94;
+  /* the one warm family */
+  --siso-accent: #ff6a1a;
+  --siso-accent-foreground: #0b0b0e;
+  --siso-gold: #ffc24b;
+  --siso-tint: #ffd59a;
+  --siso-hot: #fff3d6;
+  --siso-rose: #ff2d55;
+  --siso-rim: conic-gradient(#ff6a1a, #ffc24b, #fff3d6 18%, #ff2d55 30%, #ff6a1a 46%, #ffc24b 72%, #ff6a1a);
+  --siso-glow: 0 0 30px -10px #ff6a1a99;
+  /* a light band between dark ones */
+  --siso-paper: #eeebe4;
+  --siso-ink: #0b0b0e;
+  /* a product's own colour, only on that product's own things */
+  --siso-ui-hub: #1f69ff;
+  --siso-library: #7540b7;
+  --siso-agent-base: #ed615a;
+  --siso-research: #41567a;
+  --siso-agency: #00a879;
+  --siso-voice: #e0336a;
+  /* charts stay in the family: the first bar is the one that matters */
+  --chart-1: #ff6a1a;
+  --chart-2: #ffc24b;
+  --chart-3: #ffd59a;
+  --chart-4: #ff2d55;
+  --chart-5: #ffffff80;
+  --chart-6: #ffffff33;
+  /* type: display 600 at -.02 to -.045em; body 400 at 14-18px, line height 1.6-1.7; labels Inter 500 at 12-13px, normal case; mono only for code */
+  --siso-font-display: "Inter Display", Inter, system-ui, sans-serif;
+  --siso-font: Inter, system-ui, sans-serif;
+  --siso-font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+  /* motion: .25-.6s, lift 2-3px on hover, still when the visitor asks for less */
+  --siso-ease: cubic-bezier(.19, 1, .22, 1);
+}

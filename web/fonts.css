@@ -1,0 +1,5 @@
+/* uihub: siso:labs-look @cb7f41e0d4 */
+/* The actual landing/docs font assets (beside this file in source; the build rewrites the path for dist/). Their SIL OFL notices ship in licenses/. */
+@font-face{font-family:Inter;src:url("./Inter-latin-wght-normal.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Inter Display";src:url("./InterDisplay-SemiBold.woff2") format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url("./GeistMono-Regular.woff2") format("woff2");font-weight:400 500;font-display:swap}
