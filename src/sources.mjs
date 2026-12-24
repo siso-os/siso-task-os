@@ -3,8 +3,8 @@
 import { execFile } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
-import path from 'node:path'
 import { home } from './house.mjs'
+import { normalizePriority } from './score.mjs'
 
 const DAY = 864e5
 const iso = (at) => (at == null || at === '' ? null : new Date(typeof at === 'number' && at < 1e12 ? at * 1000 : at).toISOString())
@@ -14,7 +14,29 @@ export const run = (argv, { timeout = 50_000, input, env, cwd, bare } = {}) => n
   const child = execFile(argv[0], argv.slice(1), { timeout, maxBuffer: 64e6, env: { ...base, ...env }, cwd }, (error, out, err) => (error ? bad(new Error(`${argv[0]}: ${(err.trim() || out.trim() || (error.killed ? `no answer in ${timeout / 1000} s` : error.message)).split('\n')[0].slice(0, 200)}`)) : good(out)))
   if (input != null) child.stdin.on('error', () => {}).end(input)
 })
-export const keeps = (one) => { const only = one.only && new RegExp(one.only, 'iu'), skip = one.skip && new RegExp(one.skip, 'iu'); return (words) => (!only || only.test(words)) && !(skip && skip.test(words)) }
+export const keeps = (one) => {
+  const only = typeof one.only === 'string' ? new RegExp(one.only, 'iu') : null
+  const skip = typeof one.skip === 'string' ? new RegExp(one.skip, 'iu') : null
+  return (words) => (!only || only.test(words)) && !(skip && skip.test(words))
+}
+
+const dot = (row, key) => (key ? key.split('.').reduce((had, part) => had?.[part], row) : undefined)
+/** Structured field matcher for command `only` / `skip` objects, e.g. `{"tags": ["personal", "client-a"], "private": true}`. */
+function matchesRule(row, rule) {
+  if (!rule || typeof rule !== 'object') return false
+  for (const [key, expected] of Object.entries(rule)) {
+    const val = dot(row, key)
+    if (Array.isArray(expected)) {
+      const list = Array.isArray(val) ? val : val == null ? [] : [val]
+      if (list.some((item) => expected.includes(item))) return true
+    } else if (Array.isArray(val)) {
+      if (val.includes(expected)) return true
+    } else if (val === expected) {
+      return true
+    }
+  }
+  return false
+}
 
 /** T3 Code's own database, read only: every top chat, whether it runs, waits for a person, or went quiet, and its pull requests. */
 export async function chats(one, { now }) {
@@ -33,16 +55,151 @@ export async function chats(one, { now }) {
   } finally { db.close() }
 }
 
-/** Issues are work. Pull requests are proof: they carry work, and close it when they merge. */
+/**
+ * Orphaned subagents and dead remote delegates in T3 Code's SQLite database (read-only).
+ * Query A: local `app_owned` children that stalled (>2h with no child activity), died without sibling recovery, or finished with >=1500 chars unread.
+ * Query B: remote `delegatedFrom` failures grouped by parent thread (emitted with `make: false` as leads only).
+ * Never selects `prompt` or `result` text.
+ */
+export async function orphans(one, { now }) {
+  const dbPath = home(one.db ?? process.env.TASK_OS_CHAT_DB ?? '')
+  if (!dbPath || !fs.existsSync(dbPath)) return []
+  const db = new DatabaseSync(dbPath, { readOnly: true }), keep = keeps(one)
+  const days = Number(one.days ?? 14), stallHours = Number(one.stall_hours ?? 2), unreadMins = Number(one.unread_minutes ?? 30), minResult = Number(one.min_result_len ?? 1500)
+  const since = new Date(now - days * DAY).toISOString(), stallBefore = new Date(now - stallHours * 36e5).toISOString(), unreadBefore = new Date(now - unreadMins * 60_000).toISOString()
+  const out = []
+  try {
+    const tables = new Set(db.prepare("select name from sqlite_master where type = 'table'").all().map((row) => row.name))
+    if (!tables.has('orchestration_v2_projection_subagents') || !tables.has('orchestration_v2_projection_threads')) return []
+
+    // Query A: local app_owned children (never provider_native).
+    const localRows = db.prepare(`
+      with s as materialized (
+        select subagent_id, thread_id as parent_id, child_thread_id, status, updated_at,
+               coalesce(completed_at, updated_at) as ended_at, completion_delivery_state as delivery,
+               json_extract(payload_json, '$.title') as title,
+               length(coalesce(json_extract(payload_json, '$.result'), '')) as result_len
+        from orchestration_v2_projection_subagents
+        where origin = 'app_owned' and updated_at > ?
+      ), x as (
+        select s.*, p.title as project, t.title as parent_title,
+          coalesce((select c.updated_at from orchestration_v2_projection_threads c where c.thread_id = s.child_thread_id), s.updated_at) as child_seen,
+          (select r.status from orchestration_v2_projection_runs r where r.thread_id = s.parent_id order by r.ordinal desc limit 1) as parent_last,
+          (select max(r.completed_at) from orchestration_v2_projection_runs r where r.thread_id = s.parent_id and r.status = 'completed') as parent_ok_at,
+          (select count(*) from s z where z.parent_id = s.parent_id and z.status = 'completed' and z.ended_at > s.ended_at) as sibling_ok
+        from s
+        join orchestration_v2_projection_threads t on t.thread_id = s.parent_id
+        left join projection_projects p on p.project_id = t.project_id
+        where t.deleted_at is null
+          and coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+      )
+      select subagent_id, parent_id, child_thread_id, project, parent_title, title, ended_at, child_seen,
+        case
+          when status = 'running' and child_seen < ? and coalesce(parent_last, '') <> 'running' then 'stalled'
+          when status in ('failed', 'interrupted') and coalesce(delivery, '') <> 'disposed' and sibling_ok = 0 and coalesce(parent_last, '') not in ('completed', 'running') then 'dead'
+          when status = 'completed' and result_len >= ? and coalesce(parent_last, '') not in ('completed', 'running') and coalesce(parent_ok_at, '') < ended_at and ended_at < ? then 'unread'
+        end as why
+      from x
+      where why is not null
+    `).all(since, stallBefore, minResult, unreadBefore)
+
+    for (const row of localRows) {
+      const label = `${row.project ?? ''} · ${row.parent_title ?? ''} · ${row.title ?? ''}`
+      if (!keep(label)) continue
+      const what = row.title || `Subagent of ${row.parent_title || row.parent_id}`
+      const reason = row.why === 'stalled' ? 'Stalled subagent (>2h without progress)' : row.why === 'dead' ? 'Failed/interrupted subagent with no recovery' : 'Completed subagent result unread by parent'
+      out.push({
+        ref: `${one.id}:${row.subagent_id}`,
+        title: `${what} (${row.why})`.slice(0, 200),
+        state: 'open',
+        url: one.link ? one.link.replace('{id}', encodeURIComponent(row.child_thread_id || row.parent_id)) : null,
+        moved_at: iso(row.ended_at || row.child_seen),
+        asked_at: iso(row.ended_at || row.child_seen),
+        make: one.make !== false,
+        facts: {
+          project: row.project ?? null,
+          chat_ref: row.parent_id,
+          child_thread_id: row.child_thread_id,
+          orphan_why: row.why,
+          left: reason,
+          severity: 'P1',
+          distance: 'now',
+        },
+      })
+    }
+
+    // Query B: dead delegates launched from another machine, grouped by parent thread (leads only, make: false).
+    if (one.remote_leads !== false) {
+      const remoteRows = db.prepare(`
+        select t.thread_id, p.title as project, t.title as title,
+               json_extract(t.payload_json, '$.delegatedFrom.environmentId') as parent_env,
+               json_extract(t.payload_json, '$.delegatedFrom.threadId') as parent_id,
+               r.status, r.requested_at
+        from orchestration_v2_projection_threads t
+        left join projection_projects p on p.project_id = t.project_id
+        join orchestration_v2_projection_runs r on r.thread_id = t.thread_id
+          and r.ordinal = (select max(z.ordinal) from orchestration_v2_projection_runs z where z.thread_id = t.thread_id)
+        where t.updated_at > ? and t.deleted_at is null
+          and json_type(t.payload_json, '$.delegatedFrom') = 'object'
+          and r.status in ('failed', 'interrupted')
+          and not exists (select 1 from orchestration_v2_projection_runs z where z.thread_id = t.thread_id and z.status = 'completed')
+          and not exists (select 1 from orchestration_v2_projection_threads pt where pt.thread_id = json_extract(t.payload_json, '$.delegatedFrom.threadId'))
+          and not exists (select 1 from orchestration_v2_projection_threads o where o.title = t.title and o.thread_id <> t.thread_id and o.created_at > t.created_at)
+      `).all(since)
+      const byParent = new Map()
+      for (const row of remoteRows) {
+        if (!row.parent_id || !keep(`${row.project ?? ''} · ${row.title ?? ''}`)) continue
+        const group = byParent.get(row.parent_id) ?? { parent_id: row.parent_id, parent_env: row.parent_env, project: row.project, count: 0, latest: row.requested_at, sample: row.title }
+        group.count++
+        if (row.requested_at > group.latest) group.latest = row.requested_at
+        byParent.set(row.parent_id, group)
+      }
+      for (const group of byParent.values()) {
+        out.push({
+          ref: `${one.id}:remote:${group.parent_id}`,
+          title: `${group.count} dead remote delegate${group.count === 1 ? '' : 's'} from ${group.parent_env ?? 'other machine'} (${group.sample || group.parent_id})`.slice(0, 200),
+          state: 'open',
+          url: null,
+          moved_at: iso(group.latest),
+          asked_at: iso(group.latest),
+          make: false,
+          facts: { project: group.project ?? null, chat_ref: group.parent_id, remote_dead_count: group.count, orphan_why: 'remote-lead' },
+        })
+      }
+    }
+    return out
+  } finally { db.close() }
+}
+
+/** Issues are work. Pull requests are proof: they carry work, link via closingIssuesReferences, and close it when they merge. */
 export async function github(one, { now }) {
   const since = new Date(now - (one.days ?? 30) * DAY).toISOString().slice(0, 10), out = []
+  const closingOf = (pull, repo) => (pull.closingIssuesReferences ?? []).map((item) => {
+    if (item?.url) return item.url
+    if (item?.number) return `${(item.repository?.nameWithOwner ?? repo).toLowerCase()}#${item.number}`
+    return null
+  }).filter(Boolean)
   await Promise.all(one.repos.flatMap((repo) => [
-    run(['gh', 'issue', 'list', '-R', repo, '--state', 'open', '--limit', '400', '--json', 'number,title,url,updatedAt,createdAt,labels']).then((text) => { for (const issue of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}#${issue.number}`, title: issue.title, state: 'open', url: issue.url, moved_at: iso(issue.updatedAt), asked_at: iso(issue.createdAt), make: true, facts: { repo, labels: issue.labels.map((label) => label.name) } }) }),
-    run(['gh', 'issue', 'list', '-R', repo, '--state', 'closed', '--search', `closed:>${since}`, '--limit', '400', '--json', 'number,title,url,closedAt,createdAt,stateReason']).then((text) => { for (const issue of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}#${issue.number}`, title: issue.title, state: 'closed', url: issue.url, moved_at: iso(issue.closedAt), asked_at: iso(issue.createdAt), facts: { repo, reason: issue.stateReason } }) }),
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,url,updatedAt,createdAt,isDraft']).then((text) => { for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'open', url: pull.url, moved_at: iso(pull.updatedAt), asked_at: iso(pull.createdAt), facts: { repo, draft: pull.isDraft } }) }),
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'merged', '--search', `merged:>${since}`, '--limit', '1000', '--json', 'number,title,url,mergedAt,createdAt']).then((text) => { for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'merged', url: pull.url, moved_at: iso(pull.mergedAt), asked_at: iso(pull.createdAt), facts: { repo } }) }),
+    run(['gh', 'issue', 'list', '-R', repo, '--state', 'open', '--limit', '400', '--json', 'number,title,url,updatedAt,createdAt,labels']).then((text) => {
+      for (const issue of JSON.parse(text)) {
+        const labels = (issue.labels ?? []).map((label) => label.name)
+        const sev = labels.map(normalizePriority).find(Boolean) ?? null
+        out.push({ ref: `${repo.toLowerCase()}#${issue.number}`, title: issue.title, state: 'open', url: issue.url, moved_at: iso(issue.updatedAt), asked_at: iso(issue.createdAt), make: true, facts: { repo, labels, ...(sev ? { severity: sev } : {}) } })
+      }
+    }),
+    run(['gh', 'issue', 'list', '-R', repo, '--state', 'closed', '--search', `closed:>${since}`, '--limit', '400', '--json', 'number,title,url,closedAt,createdAt,stateReason']).then((text) => {
+      for (const issue of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}#${issue.number}`, title: issue.title, state: 'closed', url: issue.url, moved_at: iso(issue.closedAt), asked_at: iso(issue.createdAt), facts: { repo, reason: issue.stateReason } })
+    }),
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,url,updatedAt,createdAt,isDraft,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'open', url: pull.url, moved_at: iso(pull.updatedAt), asked_at: iso(pull.createdAt), facts: { repo, draft: pull.isDraft, closing: closingOf(pull, repo) } })
+    }),
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'merged', '--search', `merged:>${since}`, '--limit', '1000', '--json', 'number,title,url,mergedAt,createdAt,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'merged', url: pull.url, moved_at: iso(pull.mergedAt), asked_at: iso(pull.createdAt), facts: { repo, closing: closingOf(pull, repo) } })
+    }),
     // Some teams land a change another way and close its page with a note ("Landed in #1127"). GitHub calls that closed, so the note is what counts.
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'closed', '--search', `is:unmerged closed:>${since}`, '--limit', '1000', '--json', 'number,title,url,closedAt,createdAt,comments']).then((text) => { for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'shut', url: pull.url, moved_at: iso(pull.closedAt), asked_at: iso(pull.createdAt), facts: { repo, last: (pull.comments?.at(-1)?.body ?? '').replace(/\s+/g, ' ').slice(0, 300) } }) }),
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'closed', '--search', `is:unmerged closed:>${since}`, '--limit', '1000', '--json', 'number,title,url,closedAt,createdAt,comments,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'shut', url: pull.url, moved_at: iso(pull.closedAt), asked_at: iso(pull.createdAt), facts: { repo, closing: closingOf(pull, repo), last: (pull.comments?.at(-1)?.body ?? '').replace(/\s+/g, ' ').slice(0, 300) } })
+    }),
   ]))
   return out
 }
@@ -62,14 +219,49 @@ export async function steps(one, { folder }) {
   return out
 }
 
-/** Anything that prints JSON. `map` says which of its fields is what; `states` turns its words into ours. */
+/** Anything that prints JSON (or JSONL with `lines: true`). Supports `only`/`skip` (regex or field-match objects), `private` passthrough, and last-row-wins dedup on JSONL. */
 export async function command(one, { folder }) {
   const text = one.run ? await run(one.run, { timeout: one.timeout ?? 50_000, cwd: folder }) : fs.readFileSync(home(one.file, folder), 'utf8')
-  const said = one.lines ? text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)) : JSON.parse(text), rows = one.at ? one.at.split('.').reduce((had, key) => had?.[key], said) : said
-  if (!Array.isArray(rows)) throw new Error(`${one.at ?? 'the answer'} is not a list`)
-  const map = one.map, from = (row, key) => (map[key] ? map[key].split('.').reduce((had, part) => had?.[part], row) : undefined)
-  return rows.map((row) => ({ ref: `${one.id}:${from(row, 'ref')}`, title: String(from(row, 'title') ?? '').trim(), state: one.states?.[from(row, 'state')] ?? one.states?.['*'] ?? 'open', url: from(row, 'url') ?? one.link ?? null, moved_at: iso(from(row, 'moved_at')), asked_at: iso(from(row, 'asked_at')), make: one.make !== false,
-    facts: Object.fromEntries(Object.entries(one.facts ?? {}).map(([name, key]) => [name, key.split('.').reduce((had, part) => had?.[part], row)]).filter(([, value]) => value != null && value !== '')) })).filter((place) => place.title)
+  const said = one.lines ? text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)) : JSON.parse(text)
+  const rawRows = one.at ? one.at.split('.').reduce((had, key) => had?.[key], said) : said
+  if (!Array.isArray(rawRows)) throw new Error(`${one.at ?? 'the answer'} is not a list`)
+
+  const map = one.map, keepStr = keeps(one)
+  const from = (row, key) => (map[key] ? dot(row, map[key]) : undefined)
+
+  // Dedupe JSONL event logs (last row wins per ref) when `lines: true` so append-only ledgers keep the latest state.
+  let rows = rawRows
+  if (one.lines && map.ref) {
+    const byRef = new Map()
+    for (const row of rawRows) { const r = from(row, 'ref'); if (r != null) byRef.set(String(r), row) }
+    rows = [...byRef.values()]
+  }
+
+  const out = []
+  for (const row of rows) {
+    if (one.skip && typeof one.skip === 'object' && matchesRule(row, one.skip)) continue
+    if (one.only && typeof one.only === 'object' && !matchesRule(row, one.only)) continue
+    const title = String(from(row, 'title') ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
+    if (!title) continue
+    if (!keepStr(`${title} ${JSON.stringify(row).slice(0, 400)}`)) continue
+    const facts = Object.fromEntries(Object.entries(one.facts ?? {}).map(([name, key]) => [name, dot(row, key)]).filter(([, value]) => value != null && value !== ''))
+    // Always preserve raw `private: true` even if the house config forgot to map it.
+    if (row.private === true) facts.private = true
+    if (facts.severity == null && (row.severity || row.priority)) facts.severity = row.severity ?? row.priority
+    const due = from(row, 'due_at')
+    if (due) facts.due_at = iso(due)
+    out.push({
+      ref: `${one.id}:${from(row, 'ref')}`,
+      title,
+      state: one.states?.[from(row, 'state')] ?? one.states?.['*'] ?? 'open',
+      url: from(row, 'url') ?? one.link ?? null,
+      moved_at: iso(from(row, 'moved_at')),
+      asked_at: iso(from(row, 'asked_at')),
+      make: one.make !== false,
+      facts,
+    })
+  }
+  return out
 }
 
-export const SOURCES = { chats, github, steps, command }
+export const SOURCES = { chats, github, steps, command, orphans }

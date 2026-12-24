@@ -1,0 +1,30 @@
+{
+  "id": "atelier",
+  "name": "Atelier",
+  "people": ["Mara"],
+  "goals": [
+    { "title": "Every order leaves the workshop on the day we promised", "distance": "month" },
+    { "title": "A customer can follow their order without calling us", "distance": "year" }
+  ],
+  "yours": "Signing, paying, and anything said to a customer",
+  "reader": { "name": "local-small", "run": ["ollama", "run", "llama3.2"] },
+  "thinker": { "name": "local-small", "run": ["ollama", "run", "llama3.2"] },
+  "privacy": {
+    "never": ["\\bpassport\\b", "\\biban\\b", "\\bpayroll\\b", "\\bcustomer no\\.? ?\\d+"]
+  },
+  "app": { "localOnly": true, "all": false, "page": "http://localhost:5495" },
+  "goal_map": [
+    { "goal": 1, "name": "orders", "source": "orders" },
+    { "goal": 2, "name": "tracking", "keywords": "\\b(track|follow|status page)" }
+  ],
+  "sources": [
+    { "id": "plan", "kind": "steps", "file": "./plan.md" },
+    {
+      "id": "orders", "kind": "command", "file": "./orders.json",
+      "skip": { "private": true, "tags": ["personal", "health"] },
+      "map": { "ref": "id", "title": "title", "state": "state", "moved_at": "moved", "asked_at": "asked", "due_at": "due" },
+      "states": { "closed": "closed", "*": "open" },
+      "facts": { "priority": "priority", "left": "left", "who": "who" }
+    }
+  ]
+}

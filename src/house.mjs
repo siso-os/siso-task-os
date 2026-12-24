@@ -2,9 +2,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { compileNever } from './privacy.mjs'
 
 export const home = (p, from = '.') => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p && path.resolve(from, p))
-const KINDS = ['chats', 'saved-chats', 'github', 'steps', 'command']
+export const KINDS = ['chats', 'saved-chats', 'github', 'steps', 'command', 'orphans']
 
 /** Where houses are listed on this machine: name → settings file. */
 export const LIST = process.env.TASK_OS_HOUSES ? home(process.env.TASK_OS_HOUSES) : path.join(os.homedir(), '.config/task-os/houses.json')
@@ -30,7 +31,16 @@ export function check(house) {
     if (!KINDS.includes(one.kind)) wrong.push(`source kind ${one.kind} is none of ${KINDS.join(', ')}`)
     if (!one.id || seen.has(one.id)) wrong.push(`every source needs an id of its own (${one.id ?? one.kind})`)
     seen.add(one.id)
+    for (const pat of [one.never, one.live?.never].filter(Boolean)) {
+      const compiled = compileNever(pat)
+      if (!compiled.ok) wrong.push(`${one.id}: ${compiled.reason}`)
+    }
   }
+  if (house.privacy?.never) {
+    const compiled = compileNever(house.privacy.never)
+    if (!compiled.ok) wrong.push(`privacy: ${compiled.reason}`)
+  }
+  if (house.goal_map != null && !Array.isArray(house.goal_map)) wrong.push('goal_map must be a list of rules')
   return wrong
 }
 
