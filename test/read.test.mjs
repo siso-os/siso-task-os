@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { chatQuestion, json, readChat, spoken, fold } from '../src/read.mjs'
+import { chatQuestion, json, readChat, readerOf, spoken, fold } from '../src/read.mjs'
 import { linesOf, savedChats } from '../src/talk.mjs'
 import { openStore } from '../src/store.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -43,4 +43,10 @@ test('T3 Code has the newer copy, a chat still going is left to rest, and a fenc
   // When the live copy may not be read, the archive's cleaned copy counts.
   db.exec("insert into orchestration_v2_projection_messages select * from spare; update orchestration_v2_projection_messages set payload_json = replace(payload_json, 'by colour too', 'for the harbour master') where thread_id = 'c1'; update orchestration_v2_projection_threads set updated_at = '2026-12-02T10:05:00.000Z' where thread_id = 'c1'")
   const [old] = savedChats(one, { now: noon, memo }); assert.equal(old.ref, 'c1'); assert.doesNotMatch(JSON.stringify(old.turns('Mara')), /harbour master/); assert.ok(old.turns('Mara').length)
+})
+
+test('reader: false and thinker: false never fall back to calling Claude', async () => {
+  await assert.rejects(() => readerOf({ reader: false })('hello'), /reader is disabled in house\.json/)
+  await assert.rejects(() => readerOf({ reader: false }, 'thinker')('hello'), /thinker is disabled in house\.json/)
+  await assert.rejects(() => readerOf({ thinker: false }, 'thinker')('hello'), /thinker is disabled in house\.json/)
 })

@@ -16,10 +16,17 @@
 <header class="top">
   <a class="brand" href="#/"><img src="mark.svg" alt="" width="26" height="26"><b>Task OS</b></a>
   <nav class="houses" aria-label="House" id="houses"></nav>
-  <nav class="places" aria-label="Places"><a href="#/">Today</a><a href="#/all">Everything</a><a href="#/goals">Goals</a></nav>
+  <nav class="places" aria-label="Places"><a href="#/">Today</a><a href="#/triage">Triage<b id="due" hidden></b></a><a href="#/all">Everything</a><a href="#/goals">Goals</a></nav>
   <label class="find"><span class="sr">Find work</span><input id="find" type="search" placeholder="Find work" autocomplete="off"></label>
+  <button class="btn keys" id="keys" type="button" aria-haspopup="dialog">Commands<kbd id="chord">Ctrl K</kbd></button>
 </header>
+<p class="away" id="away" role="status" hidden>Task OS does not answer. This is what it said last.</p>
 <main id="main" tabindex="-1"><p class="wait">Reading…</p></main>
+<dialog class="palette" id="palette" aria-label="Commands">
+  <input id="ask" type="text" role="combobox" aria-expanded="true" aria-controls="answers" aria-autocomplete="list" aria-label="Find work or a command" placeholder="Find work or a command" autocomplete="off" spellcheck="false">
+  <ul id="answers" role="listbox" aria-label="Answers"></ul>
+</dialog>
+<dialog class="adder" id="adder" aria-labelledby="adder-name"></dialog>
 <div class="toast" role="status" aria-live="polite" id="toast"></div>
 </body>
 </html>
