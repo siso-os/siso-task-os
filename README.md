@@ -54,7 +54,8 @@ Nobody types these in. Each is worked out from what already happened. You can al
 
 1. **It reads each chat once.** A small model lists what you asked for that wasn't finished, with your own words as proof. If those words aren't in the chat, the entry is thrown away.
 2. **It joins the same thing asked twice.** Rules find what looks alike, and the model says yes or no.
-3. **It looks before it says "lost".** It searches every later answer in every chat, and every merged change, for proof that the thing is done.
+3. **It looks before it says "lost".** It searches every later answer in every chat, and every finished change, for proof
+   that the thing is done. A change closed with a note such as "Landed in #1127" counts too.
 4. **It keeps the proof.** Everything it found finished is listed with the line that shows it, and one button to say "not done".
 
 It can still be wrong: a model does the reading. That is why every entry carries your quote, a link to its chat and what it looked at.
