@@ -207,7 +207,7 @@ export async function github(one, { now }) {
   return out
 }
 
-/** A page of steps with ticks, as people write them: "| 🟡 | **3. A real show** | when it counts | who | today |", or "- [ ] words". */
+/** A page of steps with ticks, as people write them: "| 🟡 | **3. Ship the release** | when it counts | who | today |", or "- [ ] words". */
 export async function steps(one, { folder }) {
   const text = one.run ? await run(one.run) : fs.readFileSync(home(one.file, folder), 'utf8'), out = [], when = one.moved_at ?? null
   for (const line of text.split('\n')) {
