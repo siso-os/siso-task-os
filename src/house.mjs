@@ -5,7 +5,7 @@ import path from 'node:path'
 import { compileNever } from './privacy.mjs'
 
 export const home = (p, from = '.') => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p && path.resolve(from, p))
-export const KINDS = ['chats', 'saved-chats', 'github', 'steps', 'command', 'orphans']
+export const KINDS = ['chats', 'saved-chats', 'github', 'steps', 'command', 'orphans', 'leases', 'claude-tasks']
 
 /** Where houses are listed on this machine: name → settings file. */
 export const LIST = process.env.TASK_OS_HOUSES ? home(process.env.TASK_OS_HOUSES) : path.join(os.homedir(), '.config/task-os/houses.json')
@@ -41,6 +41,22 @@ export function check(house) {
     if (!compiled.ok) wrong.push(`privacy: ${compiled.reason}`)
   }
   if (house.goal_map != null && !Array.isArray(house.goal_map)) wrong.push('goal_map must be a list of rules')
+  if (house.projections !== undefined) {
+    if (!Array.isArray(house.projections)) wrong.push('projections is not a list')
+    const projSeen = new Set()
+    for (const proj of Array.isArray(house.projections) ? house.projections : []) {
+      if (!proj?.id || projSeen.has(proj.id)) wrong.push(`every projection needs an id of its own (${proj?.id ?? '?'})`)
+      projSeen.add(proj?.id)
+      if (!proj?.source || typeof proj.source !== 'string') wrong.push(`projection ${proj?.id ?? '?'}: source is missing`)
+      if (!Array.isArray(proj?.run) || !proj.run.length || proj.run.some((part) => typeof part !== 'string' || !part)) {
+        wrong.push(`projection ${proj?.id ?? '?'}: run must be a non-empty command array`)
+      }
+      if (proj?.never_regex !== undefined) {
+        const compiled = compileNever(proj.never_regex)
+        if (!compiled.ok) wrong.push(`projection ${proj?.id ?? '?'}: ${compiled.reason}`)
+      }
+    }
+  }
   return wrong
 }
 

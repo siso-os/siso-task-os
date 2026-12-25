@@ -1,7 +1,7 @@
 // One round: read every source, keep what was found, run deterministic hard-link joins, assign goals, check proofs, renew active claims
 // from running chats, record velocity, and work out where everything stands. A source that fails freezes loss aging so nothing is falsely called lost.
 import { SOURCES } from './sources.mjs'
-import { each, fold, readChat, readerOf } from './read.mjs'
+import { each, extractDueDate, fold, readChat, readerOf } from './read.mjs'
 import { check } from './check.mjs'
 import { graphOf } from './deps.mjs'
 import { assignGoals } from './goals.mjs'
@@ -20,7 +20,7 @@ export async function gather(store, house, { now = Date.now(), ask, most = 60, s
 
   const t0 = Date.now()
   const plain = house.sources.filter((one) => one.kind !== 'saved-chats')
-  const found = await each(plain, 4, (one) => SOURCES[one.kind](one, { now, folder: house.folder }))
+  const found = await each(plain, 4, (one) => SOURCES[one.kind](one, { now, folder: house.folder, house }))
   found.forEach(({ value, error }, n) => {
     const { id } = plain[n]
     if (error) { report.sources[id] = { fault: error }; report.faults.push(`${id}: ${error}`); return }
@@ -134,7 +134,7 @@ function putChat(store, source, chat, { left }, at) {
       here.add(ref)
       store.run(`insert into place (source, ref, title, url, state, moved_at, asked_at, seen_at, facts) values (?,?,?,?,'left',?,?,?,?) on conflict (source, ref) do update set title = excluded.title, state = 'left', moved_at = excluded.moved_at, seen_at = excluded.seen_at, facts = excluded.facts`,
         source.id, ref, one.title, source.link ? source.link.replace('{id}', encodeURIComponent(chat.ref)) : null, chat.updated, asked, at,
-        JSON.stringify({ make: true, chat: chat.title, chat_ref: chat.ref, project: chat.project, quote: one.quote, left: one.left, distance: one.distance, kind: one.kind, needs_person: one.needs_person === true, goal: Number(one.goal) || null, triage_confidence: one.triage_confidence ?? null, triage_reason: one.triage_reason ?? null }))
+        JSON.stringify({ make: true, chat: chat.title, chat_ref: chat.ref, project: chat.project, quote: one.quote, left: one.left, distance: one.distance, kind: one.kind, due_at: one.due ?? null, needs_person: one.needs_person === true, goal: Number(one.goal) || null, triage_confidence: one.triage_confidence ?? null, triage_reason: one.triage_reason ?? null }))
     }
     for (const old of had) if (!here.has(old.ref)) store.run("update place set state = 'done', moved_at = ?, seen_at = ? where source = ? and ref = ? and state = 'left'", chat.updated, at, source.id, old.ref)
   })
@@ -146,7 +146,8 @@ function makeWork(store, at) {
     for (const one of fresh) {
       const facts = JSON.parse(one.facts), id = store.nextId(), kinds = ['job', 'goal', 'idea'], far = ['now', 'month', 'year', 'ten', 'hundred']
       const priority = normalizePriority(facts.severity ?? facts.priority)
-      const dueAt = facts.due_at ?? null
+      const askedAt = one.asked_at ?? one.moved_at ?? at
+      const dueAt = facts.due_at ?? extractDueDate(`${one.title} ${facts.left ?? ''} ${facts.quote ?? ''}`, Date.parse(askedAt))
       const desk = facts.desk ?? null
       const conf = facts.triage_confidence != null ? Number(facts.triage_confidence) : (one.state === 'left' ? 0.85 : 1.0)
       const reason = facts.triage_reason ?? null
@@ -176,10 +177,21 @@ function syncPlaceMetadata(store) {
     if (f.desk && !entry.desk) entry.desk = String(f.desk)
     best.set(p.work, entry)
   }
+  const openWorks = store.all("select id, title, left_over, quote, asked_at, made_at from work where joined is null and due_at is null and coalesce(said_state, '') not in ('done', 'dropped')")
+  for (const w of openWorks) {
+    const inferred = extractDueDate(`${w.title} ${w.left_over ?? ''} ${w.quote ?? ''}`, Date.parse(w.asked_at ?? w.made_at))
+    if (inferred) {
+      const entry = best.get(w.id) ?? { priority: null, due: null, desk: null }
+      if (!entry.due || inferred < entry.due) entry.due = inferred
+      best.set(w.id, entry)
+    }
+  }
   store.inOne(() => {
     const upd = store.db.prepare("update work set priority = coalesce(priority, ?), due_at = coalesce(due_at, ?), desk = coalesce(desk, ?) where id = ? and coalesce(said_from, '') = ''")
+    const updDue = store.db.prepare('update work set due_at = coalesce(due_at, ?) where id = ?')
     for (const [id, meta] of best) {
       if (meta.priority || meta.due || meta.desk) upd.run(meta.priority, meta.due, meta.desk, id)
+      if (meta.due) updDue.run(meta.due, id)
     }
   })
 }
@@ -233,6 +245,9 @@ export function board(store, house, { now = Date.now() } = {}) {
   const lossAfter = { ...LOSS_AFTER, ...house?.loss_after }
   const by = new Map()
   const chats = new Map(store.all("select ref, state, moved_at, url, title, facts from place where work is null and state in ('running', 'needs-you', 'quiet')").map((one) => [one.ref, one]))
+  const liveLeases = store.all("select work, source, ref, title, url, moved_at, facts from place where state = 'running' and json_extract(facts, '$.lease_id') is not null")
+    .map((one) => ({ ...one, facts: JSON.parse(one.facts) }))
+    .filter((one) => !one.facts.frozen && (!one.facts.until || Date.parse(one.facts.until) > now))
   const shows = new Map(store.all("select work, line from log where what in ('done', 'dropped') and by = 'reader' order by at").map((one) => [one.work, one.line]))
   const claims = new Map(store.all('select work, who, run, token, at, until from claim where until > ?', now).map((one) => [one.work, one]))
   const unverifiedProofs = new Map(store.all('select work, kind, ref, by, at, says from proof where ok = 0 order by at').map((one) => [one.work, one]))
@@ -250,14 +265,27 @@ export function board(store, house, { now = Date.now() } = {}) {
   }
 
   // Pass 1: base standing without dependency edges so we know which targets are open vs done/dropped.
+  const youStaleDays = house?.you_stale_days ?? null
   const rawWorks = store.all('select * from work where joined is null')
   const firstPass = rawWorks.map((work) => {
     const places = by.get(work.id) ?? []
     const live = places.flatMap((one) => { const chat = chats.get(one.facts.chat_ref); return chat && chat.state !== 'quiet' ? [{ source: 'chat', ref: chat.ref, title: chat.title, url: chat.url, state: chat.state, moved_at: chat.moved_at, facts: {} }] : [] })
     const allPlaces = [...places, ...live]
-    const claim = claims.get(work.id) ?? null
+    let claim = claims.get(work.id) ?? null
+    if (!claim && liveLeases.length && !['done', 'dropped'].includes(work.said_state ?? '')) {
+      const workUrls = new Set(places.map((p) => p.url?.toLowerCase()).filter(Boolean))
+      const workPrRefs = new Set((linksByWork.get(work.id) ?? []).filter((l) => l.scheme === 'github-pr').map((l) => l.ref.toLowerCase()))
+      for (const p of places) if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+!\d+$/i.test(p.ref ?? '')) workPrRefs.add(p.ref.toLowerCase())
+      const matched = liveLeases.find((l) => l.work === work.id)
+        ?? liveLeases.find((l) => (l.facts.pr_ref && workPrRefs.has(l.facts.pr_ref.toLowerCase())) || (l.url && workUrls.has(l.url.toLowerCase())))
+        ?? liveLeases.find((l) => !l.work && near(work.said_title ?? work.title, [{ id: l.ref, title: l.title }], 1, 0.45).length > 0)
+      if (matched) {
+        const untilMs = matched.facts.until ? Date.parse(matched.facts.until) : now + DEFAULT_LEASE_MS
+        claim = { work: work.id, who: matched.facts.who ?? 'agent', run: matched.facts.lease_id, token: 0, at: Date.parse(matched.moved_at ?? '') || now, until: untilMs, derived: true }
+      }
+    }
     const unverifiedProof = unverifiedProofs.get(work.id) ?? null
-    const stands = standing({ ...work, needs_person: places.some((one) => one.facts.needs_person) }, allPlaces, { now, quiet, lossAfter, claim, unverifiedProof, completeSources })
+    const stands = standing({ ...work, needs_person: places.some((one) => one.facts.needs_person) }, allPlaces, { now, quiet, lossAfter, claim, unverifiedProof, completeSources, youStaleDays })
     const priority = normalizePriority(work.priority) ?? places.map((p) => normalizePriority(p.facts?.severity ?? p.facts?.priority)).find(Boolean) ?? null
     const isPrivatePlace = places.some((one) => one.facts?.private === true)
     return {
@@ -273,7 +301,7 @@ export function board(store, house, { now = Date.now() } = {}) {
         shows: work.ended_as ? shows.get(work.id)?.replace(/^\S+: /, '') : null,
         checked: work.checked_at, private: isPrivatePlace,
         times: new Set(places.map((one) => one.facts.chat_ref).filter(Boolean)).size,
-        claim: claim ? { who: claim.who, run: claim.run, token: claim.token, until: new Date(claim.until).toISOString() } : null,
+        claim: claim ? { who: claim.who, run: claim.run, token: claim.token, until: new Date(claim.until).toISOString(), ...(claim.derived ? { derived: true } : {}) } : null,
         unverifiedProof: unverifiedProof ? { kind: unverifiedProof.kind, ref: unverifiedProof.ref, by: unverifiedProof.by, says: unverifiedProof.says } : null,
         links: linksByWork.get(work.id) ?? [],
         ...stands, days: Math.round(stands.days * 10) / 10,
@@ -308,9 +336,9 @@ export function board(store, house, { now = Date.now() } = {}) {
     frees: one.frees.map((dep) => ({ ...dep, state: finalStateById.get(dep.id) ?? dep.state })),
   }))
 
-  const scored = scoreBoard(syncedItems, { now, quiet, freesMap: graph.freesMap, openFreesCount: graph.openFreesCount })
+  const scored = scoreBoard(syncedItems, { now, quiet, freesMap: graph.freesMap, openFreesCount: graph.openFreesCount, focusGoal: house?.focus_goal ?? null })
   return syncedItems.map((item) => {
     const s = scored.get(item.id)
-    return { ...item, score: s?.score ?? 0, scoreParts: s?.parts ?? null }
+    return { ...item, score: s?.score ?? 0, bucket: s?.bucket ?? 'BACKLOG', scoreParts: s?.parts ?? null }
   })
 }

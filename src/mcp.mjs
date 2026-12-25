@@ -2,8 +2,11 @@
 // V2 adds atomic claiming with expiry + tokens (`take_work`, `heartbeat_work`, `release_work`), one-step `next_work`, scored `ready_work`,
 // verified proof checks on `finish_work`, cycle-checked `block_work`, `triage_work`, and `goals_status` with velocity & compression deltas.
 import { createInterface } from 'node:readline'
+import { formatCompass, fullCompass, staticCompass } from './compass.mjs'
+import { buildDigest } from './dispatch.mjs'
 import { board } from './gather.mjs'
 import { road } from './guess.mjs'
+import { buildProjection } from './project.mjs'
 import { findWork, verbs } from './say.mjs'
 import { PRIORITIES, priorityRank, readyQueue } from './score.mjs'
 import { DISTANCES, DISTANCE_WORDS, STATES } from './state.mjs'
@@ -15,6 +18,9 @@ export const TOOLS = [
   { name: 'ready_work', description: 'Top ready, unblocked, unclaimed work ranked by score with protected share for year/10y/100y goals.', inputSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'Max rows (default 20).' }, distance: word('Filter by distance.', { enum: DISTANCES }), project: word('Filter by project.'), find: word('Words in the title.') } }, annotations: { readOnlyHint: true } },
   { name: 'read_work', description: 'One piece of work: quote, missing result, score breakdown, claim holder, dependencies, proofs, and every place it stands.', inputSchema: { type: 'object', properties: { id: word('T-12') }, required: ['id'] }, annotations: { readOnlyHint: true } },
   { name: 'goals_status', description: 'Every goal of this house with progress, weekly velocity forecast, and timeline compression delta.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  { name: 'brief', description: 'Capped (<=5 items), urgency-sorted founder brief for this house: real waiting-on-owner, review, and urgent P0/P1 work only.', inputSchema: { type: 'object', properties: { max: { type: 'integer', description: 'Max items (default 5).' } } }, annotations: { readOnlyHint: true } },
+  { name: 'compass', description: 'Compact (<=200 tok) directional compass: active focus goal, dream, walls, live repo leases, top ready work, and meta-share drift warning.', inputSchema: { type: 'object', properties: { repo: word('Optional repo filter.'), limit: { type: 'integer', description: 'Max ready items (default 3).' }, static: { type: 'boolean', description: 'Byte-stable Turn-0 North Star only.' } } }, annotations: { readOnlyHint: true } },
+  { name: 'client_status', description: 'Read-only prose-free task-os.client-status.v1 JSON projection for external client portals and UI blocks (privacy-fenced, proof-gated).', inputSchema: { type: 'object', properties: { id: word('Optional projection id from house.projections.'), source: word('Optional source id (default: first configured projection or "client").') } }, annotations: { readOnlyHint: true } },
   { name: 'add_work', description: 'Write down something a person asked for that you will not finish now. Not your own steps.', inputSchema: { type: 'object', properties: { title: word('What will be true when it is done.'), quote: word('Their words.'), distance: word('How far off.', { enum: DISTANCES }), priority: word('P0..P3', { enum: PRIORITIES }), due: word('Optional YYYY-MM-DD deadline.'), goal: word('Goal number.'), needs: { type: 'array', items: { type: 'string' }, description: 'IDs this work waits for.' } }, required: ['title'] } },
   { name: 'take_work', description: 'Atomically claim a piece of work so nobody does it twice. Pass your T3 thread id in `run` so running chats auto-renew the claim.', inputSchema: { type: 'object', properties: { id: word('T-12'), who: word('Your name or chat.'), run: word('Your T3 thread id or run id.') }, required: ['id', 'who'] } },
   { name: 'next_work', description: 'Atomically pick the highest-priority ready piece of work and claim it in one step.', inputSchema: { type: 'object', properties: { who: word('Your name or chat.'), run: word('Your T3 thread id or run id.'), distance: word('Optional distance filter.', { enum: DISTANCES }), project: word('Optional project filter.'), find: word('Optional words filter.') }, required: ['who'] } },
@@ -46,6 +52,13 @@ export function call(store, house, name, given = {}, by = 'agent', { now = Date.
       const vel = g.velocity ? ` · velocity ${g.velocity.closedPerWeek}/wk (forecast ${g.velocity.forecastDays}d)` : ''
       return `${g.n}. [${DISTANCE_WORDS[g.distance]}] ${g.title}\n   ${g.done}/${g.of} done · ${g.moving} moving · ${g.lost} lost · ${g.you} waits-on-you${vel}${comp}`
     }).join('\n')
+  }
+  if (name === 'brief') return buildDigest(house, board(store, house, { now }), { maxItems: Math.min(10, Math.max(1, Number(given.max ?? 5))) })
+  if (name === 'compass') return formatCompass(given.static ? staticCompass(house) : fullCompass(store, house, { repo: given.repo, limit: given.limit, now }))
+  if (name === 'client_status') {
+    const configured = (house?.projections ?? []).find((p) => (given.id ? p.id === given.id : true))
+    const spec = configured ?? { id: given.id ?? 'default', source: given.source ?? 'client', prefix: `${given.source ?? 'client'}:` }
+    return JSON.stringify(buildProjection(store, house, given.source ? { ...spec, source: given.source, prefix: `${given.source}:` } : spec, { now }), null, 2)
   }
   if (name === 'add_work') return `${verbs.add(store, { ...given, by, now })} is written down.`
   if (name === 'take_work') {
@@ -87,7 +100,10 @@ export function call(store, house, name, given = {}, by = 'agent', { now = Date.
 export function answer(store, house, { id, method, params }) {
   if (id === undefined) return null
   const good = (result) => ({ jsonrpc: '2.0', id, result })
-  if (method === 'initialize') return good({ protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'task-os', version: '0.2.0' }, instructions: `The work of ${house.name}: check ready_work or next_work before starting, claim with your thread id, finish with verifiable proof.` })
+  if (method === 'initialize') {
+    const north = formatCompass(staticCompass(house)).replace(/\n/g, ' · ')
+    return good({ protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: `task-os-${house.id}`, version: '0.3.0' }, instructions: `[House: ${house.name} (${house.id})] ${north}. Check compass, ready_work, or next_work before starting; claim with your thread id; finish with verifiable proof.` })
+  }
   if (method === 'ping') return good({})
   if (method === 'tools/list') return good({ tools: TOOLS })
   if (method === 'tools/call') { try { return good({ content: [{ type: 'text', text: call(store, house, params.name, params.arguments) }] }) } catch (error) { return good({ content: [{ type: 'text', text: error.message }], isError: true }) } }

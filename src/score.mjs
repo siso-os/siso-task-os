@@ -1,10 +1,10 @@
-// Priority normalization, Taskwarrior-stretched urgency score across five distances with blocker inheritance, and the ready frontier
-// with protected turn share for far work (14 near, 4 year, 2 ten/hundred-year per 20 picks).
+// Priority normalization, trust-decay urgency scoring with sharp deadline ramps, active-constraint goal boost, blocker inheritance,
+// discrete buckets (NOW/QUEUE/BACKLOG/REAP), and the ready frontier with protected far-work share (14 near, 4 year, 2 far per 20).
 import { QUIET } from './state.mjs'
 
 const DAY = 864e5
 export const PRIORITIES = ['P0', 'P1', 'P2', 'P3']
-export const PRIORITY_BOOST = { P0: 14, P1: 8, P2: 2, P3: 0 }
+export const PRIORITY_BOOST = { P0: 28, P1: 16, P2: 4, P3: 0 }
 export const READY_STATES = new Set(['lost', 'new', 'next', 'quiet'])
 
 export function normalizePriority(raw) {
@@ -25,36 +25,73 @@ export const priorityRank = (priority) => {
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
-/** Compute raw urgency score and its transparent component breakdown for one work item. */
-export function scoreItem(work, { now = Date.now(), quiet = QUIET, openDependents = 0 } = {}) {
+/** Sharp deadline urgency ramp: overdue (+30), <=2d (+24..30), <=7d (+18..24), <=14d (+10..18), <=30d (+4..10). */
+function duePoints(dueMs, now) {
+  if (!Number.isFinite(dueMs)) return 0
+  const daysLeft = (dueMs - now) / DAY
+  if (daysLeft <= 0) return 30
+  if (daysLeft <= 2) return 24 + 6 * (1 - daysLeft / 2)
+  if (daysLeft <= 7) return 18 + 6 * (1 - (daysLeft - 2) / 5)
+  if (daysLeft <= 14) return 10 + 8 * (1 - (daysLeft - 7) / 7)
+  if (daysLeft <= 30) return 4 + 6 * (1 - (daysLeft - 14) / 16)
+  return 0
+}
+
+/**
+ * Trust-decay freshness (replaces inverted age inflation):
+ * fresh near-term asks peak at +6, decay gently across patience, and stale unprioritized items with no due date or dependents
+ * decay negative (-10) into REAP instead of outranking real urgent work.
+ */
+function freshnessPoints(daysSince, { distance, patience, protectedItem }) {
+  const far = distance === 'year' || distance === 'ten' || distance === 'hundred'
+  if (far) return daysSince <= patience ? 2 : Math.max(0, 2 * (1 - (daysSince - patience) / Math.max(1, patience)))
+  if (daysSince <= 2) return 6
+  if (daysSince <= patience) return 6 - 4 * ((daysSince - 2) / Math.max(1, patience - 2))
+  const decay = 2 - 12 * clamp((daysSince - patience) / Math.max(7, patience * 2), 0, 1)
+  return protectedItem ? Math.max(0, decay) : decay
+}
+
+export function bucketOf(score, { priority, duePts, state, freshness }) {
+  if (priority === 'P0' || duePts >= 18 || score >= 28) return 'NOW'
+  if (state === 'you' && (priority === 'P1' || freshness >= 0)) return 'NOW'
+  if (score >= 10) return 'QUEUE'
+  if (score >= 0) return 'BACKLOG'
+  return 'REAP'
+}
+
+/** Compute trust-decay urgency score, discrete bucket, and transparent breakdown for one work item. */
+export function scoreItem(work, { now = Date.now(), quiet = QUIET, openDependents = 0, focusGoal = null } = {}) {
   const distance = work.distance ?? 'month'
   const patience = quiet[distance] ?? QUIET[distance] ?? 7
   const askedMs = Date.parse(work.asked ?? work.asked_at ?? work.made_at ?? new Date(now).toISOString())
   const daysSinceAsked = Math.max(0, (now - (Number.isFinite(askedMs) ? askedMs : now)) / DAY)
 
-  const late = 0.2 + 0.8 * Math.min(1, daysSinceAsked / (1.5 * Math.max(1, patience)))
   const dueMs = work.due || work.due_at ? Date.parse(work.due ?? work.due_at) : NaN
-  const due = Number.isFinite(dueMs) ? clamp(1 - (dueMs - now) / (Math.max(1, patience) * DAY), 0, 1.5) : 0
+  const due = duePoints(dueMs, now)
   const times = Math.max(1, Number(work.times || 1))
-  const asked = 1 - Math.pow(2, -(times - 1))
-  const frees = 1 - Math.pow(2, -Math.max(0, openDependents))
+  const asked = 6 * (1 - Math.pow(2, -(times - 1)))
+  const frees = 10 * (1 - Math.pow(2, -Math.max(0, openDependents)))
   const priority = normalizePriority(work.priority) ?? 'P2'
-  const priorityPts = PRIORITY_BOOST[priority] ?? 2
-  const goalPts = work.goal ? (work.kind === 'goal' ? 1 : 0.5) : 0
-  const age = Math.min(1, daysSinceAsked / 365)
+  const priorityPts = PRIORITY_BOOST[priority] ?? 4
+  const protectedItem = priority === 'P0' || priority === 'P1' || Number.isFinite(dueMs) || times >= 2 || openDependents > 0 || work.state === 'moving'
+  const freshness = freshnessPoints(daysSinceAsked, { distance, patience, protectedItem })
+  const focusMatch = focusGoal != null && work.goal != null && String(work.goal) === String(focusGoal)
+  const goalPts = work.goal ? (focusMatch ? 8 : work.kind === 'goal' ? 4 : 2) : 0
+  const youPts = work.state === 'you' && (freshness >= 0 || priority === 'P0' || priority === 'P1' || due > 0) ? 6 : 0
 
-  const own = 12 * late + 8 * due + 6 * asked + 5 * goalPts + 2 * age + priorityPts
-  const total = own + 8 * frees
+  const total = priorityPts + due + freshness + asked + goalPts + youPts + frees
+  const rounded = Math.round(total * 10) / 10
   return {
-    score: Math.round(total * 10) / 10,
+    score: rounded,
+    bucket: bucketOf(rounded, { priority, duePts: due, state: work.state, freshness }),
     parts: {
-      late: Math.round(12 * late * 10) / 10,
-      due: Math.round(8 * due * 10) / 10,
-      asked: Math.round(6 * asked * 10) / 10,
-      frees: Math.round(8 * frees * 10) / 10,
+      freshness: Math.round(freshness * 10) / 10,
+      due: Math.round(due * 10) / 10,
+      asked: Math.round(asked * 10) / 10,
+      frees: Math.round(frees * 10) / 10,
       priority: priorityPts,
-      goal: Math.round(5 * goalPts * 10) / 10,
-      age: Math.round(2 * age * 10) / 10,
+      goal: Math.round(goalPts * 10) / 10,
+      you: youPts,
       inherited: 0,
     },
   }
@@ -64,14 +101,13 @@ export function scoreItem(work, { now = Date.now(), quiet = QUIET, openDependent
  * Score every item on a board and propagate blocker inheritance:
  * if item A unblocks item B, score(A) >= score(B) + 0.01.
  */
-export function scoreBoard(works, { now = Date.now(), quiet = QUIET, freesMap = new Map(), openFreesCount = () => 0 } = {}) {
+export function scoreBoard(works, { now = Date.now(), quiet = QUIET, freesMap = new Map(), openFreesCount = () => 0, focusGoal = null } = {}) {
   const byId = new Map()
   for (const work of works) {
     const openDeps = openFreesCount(work.id)
-    const computed = scoreItem(work, { now, quiet, openDependents: openDeps })
+    const computed = scoreItem(work, { now, quiet, openDependents: openDeps, focusGoal })
     byId.set(work.id, { work, ...computed, openDeps })
   }
-  // Fixed-point relaxation up to 16 hops for blocker inheritance.
   for (let pass = 0; pass < 16; pass++) {
     let changed = false
     for (const [id, entry] of byId) {
@@ -85,6 +121,8 @@ export function scoreBoard(works, { now = Date.now(), quiet = QUIET, freesMap = 
         const next = Math.round((maxChild + 0.01) * 100) / 100
         entry.parts.inherited = Math.round((next - entry.score + entry.parts.inherited) * 100) / 100
         entry.score = next
+        if (entry.score >= 28) entry.bucket = 'NOW'
+        else if (entry.score >= 10 && entry.bucket !== 'NOW') entry.bucket = 'QUEUE'
         changed = true
       }
     }
@@ -94,6 +132,16 @@ export function scoreBoard(works, { now = Date.now(), quiet = QUIET, freesMap = 
 }
 
 export const isReady = (work) => READY_STATES.has(work.state) && !(work.blockedBy?.length) && !work.claim
+
+/** Compare items for founder/ready ordering: priority first (explicit P0/P1), then nearest due date, then score desc. */
+export function compareUrgency(a, z) {
+  const pa = priorityRank(a.priority), pz = priorityRank(z.priority)
+  if (pa !== pz) return pa - pz
+  const da = a.due ? Date.parse(a.due) : Infinity, dz = z.due ? Date.parse(z.due) : Infinity
+  if (da !== dz) return da - dz
+  if ((z.score ?? 0) !== (a.score ?? 0)) return (z.score ?? 0) - (a.score ?? 0)
+  return a.id < z.id ? -1 : a.id > z.id ? 1 : 0
+}
 
 /**
  * Return ready items ordered by score with protected far-work turn share (14 near, 4 year, 2 far per 20).
@@ -130,7 +178,6 @@ export function readyQueue(works, { limit = 60, quota = true, distance = null, p
     takeFrom(buckets.near, 14)
     takeFrom(buckets.year, 4)
     takeFrom(buckets.far, 2)
-    // Fill any unspent slots of this 20-turn cycle from whatever remains, highest score first.
     const slack = Math.min(limit - picked.length, 20 - (picked.length - before))
     if (slack > 0) {
       const rest = [...buckets.near, ...buckets.year, ...buckets.far].sort((a, z) => (z.score ?? 0) - (a.score ?? 0))

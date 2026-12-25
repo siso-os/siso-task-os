@@ -47,9 +47,14 @@ export function verifyProof(store, raw, { house = null, person = false, now = Da
       const seen = store.one('select state from place where ref = ?', placeRef)
       if (seen && seen.state === 'merged') return { kind: 'pr', ref, ok: 1, checked_at: at, says: `Merged PR ${placeRef}` }
       if (seen && seen.state === 'open') return { kind: 'pr', ref, ok: 0, checked_at: at, says: `PR ${placeRef} is still open, not merged` }
+      if (seen && seen.state === 'shut') return { kind: 'pr', ref, ok: 0, checked_at: at, says: `PR ${placeRef} was closed without merging` }
+      if (house?.strict_proofs) return { kind: 'pr', ref, ok: 0, checked_at: at, says: `PR ${placeRef} is not verified merged in this house yet` }
     }
     if (house?.proof_hosts?.length && !house.proof_hosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`))) {
       return { kind: 'url', ref, ok: 0, checked_at: at, says: `Host ${parsed.hostname} is not on the house's proof_hosts list` }
+    }
+    if (house?.strict_proofs && !house?.proof_hosts?.length) {
+      return { kind: 'url', ref, ok: 0, checked_at: at, says: `Link ${parsed.hostname} is unverified (no proof_hosts allowlist configured)` }
     }
     return { kind: 'url', ref, ok: 1, checked_at: at, says: `Link ${parsed.hostname}` }
   }
@@ -63,22 +68,37 @@ export function verifyProof(store, raw, { house = null, person = false, now = Da
     return { kind: 'pr', ref: key, ok: 0, checked_at: at, says: `${key} is not verified merged/closed yet` }
   }
 
-  // 3. Git commit SHA (7..40 hex chars)
+  // 3. Git commit SHA (7..40 hex chars) — verifies ancestry on origin/main (or main/HEAD), never dangling local commits.
   if (/^[0-9a-f]{7,40}$/i.test(ref)) {
     const dirs = [...(house?.repo_dirs ?? []), ...(house?.folder ? [house.folder] : [])].map((dir) => home(dir, house?.folder))
+    let localOnly = null
     for (const dir of dirs) {
       if (!dir || !fs.existsSync(path.join(dir, '.git'))) continue
       try {
         execFileSync('git', ['-C', dir, 'cat-file', '-e', `${ref}^{commit}`], { stdio: 'ignore', timeout: 5000 })
-        return { kind: 'commit', ref, ok: 1, checked_at: at, says: `Commit verified in ${path.basename(dir)}` }
-      } catch { /* try next repo */ }
+      } catch { continue }
+      const repoName = path.basename(dir), short = ref.slice(0, 10)
+      let baseRef = null
+      for (const candidate of ['origin/main', 'main', 'HEAD']) {
+        try { execFileSync('git', ['-C', dir, 'rev-parse', '--verify', '--quiet', candidate], { stdio: 'ignore', timeout: 5000 }); baseRef = candidate; break } catch { /* next */ }
+      }
+      if (!baseRef) continue
+      try {
+        execFileSync('git', ['-C', dir, 'merge-base', '--is-ancestor', ref, baseRef], { stdio: 'ignore', timeout: 5000 })
+        return { kind: 'commit', ref, ok: 1, checked_at: at, says: `Commit ${short} verified on ${baseRef} in ${repoName}` }
+      } catch {
+        localOnly = `Commit ${short} exists in ${repoName} but is not merged to ${baseRef} yet`
+      }
     }
-    return { kind: 'commit', ref, ok: 0, checked_at: at, says: 'Commit not verified on local repo; needs check' }
+    return { kind: 'commit', ref, ok: 0, checked_at: at, says: localOnly ?? 'Commit not verified on local repo; needs check' }
   }
 
-  // 4. Local file path (must exist on disk; sha256 recorded)
+  // 4. Local file path (must exist on disk; sha256 recorded; never allow secret/credential paths in proof.ref)
   if (ref.startsWith('/') || ref.startsWith('./') || ref.startsWith('~/')) {
     const file = home(ref, house?.folder ?? '.')
+    if (file && isSecretFilePath(file)) {
+      throw new Error('Show it: never pass a secret or credential file path as proof — use a public link, commit SHA, or non-secret receipt')
+    }
     if (file && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
       const digest = createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 12)
       return { kind: 'file', ref, ok: 1, checked_at: at, says: `File exists (sha256:${digest})` }
@@ -88,6 +108,15 @@ export function verifyProof(store, raw, { house = null, person = false, now = Da
 
   // Plain prose like "trust me", "done", "fixed it" is never accepted as proof.
   throw new Error(`Show it: "${ref.slice(0, 60)}" is not a valid proof (use an https:// link, merged PR, commit SHA, or existing file path)`)
+}
+
+function isSecretFilePath(filePath) {
+  const norm = String(filePath ?? '').replace(/\\/g, '/')
+  if (/(?:^|\/)(?:\.ssh|\.aws|\.gnupg|secrets|\.config\/[^/]*secret[^/]*)(?:\/|$)/i.test(norm)) return true
+  const base = path.basename(norm)
+  if (/^\.env(?:\..+)?$/i.test(base)) return true
+  if (/(?:^|[._-])(?:secret|secrets|credential|credentials|keychain|id_rsa|id_ed25519)(?:[._-]|$)/i.test(base)) return true
+  return false
 }
 
 function isoDate(value, label) {
@@ -244,8 +273,8 @@ export const verbs = {
   open(store, { id, by, now }) {
     const had = findWork(store, id), at = new Date(now ?? Date.now()).toISOString()
     store.inOne(() => {
-      store.run('update work set said_state = null, said_until = null, ended_at = null, ended_as = null, proof = null, said_at = ?, said_from = ? where id = ?', at, by, had.id)
-      store.run('delete from proof where work = ? and ok = 0', had.id)
+      store.run("update work set said_state = 'open', said_until = null, ended_at = null, ended_as = null, proof = null, said_at = ?, said_from = ? where id = ?", at, by, had.id)
+      store.run('delete from proof where work = ?', had.id)
       store.log(at, had.id, 'opened again', by)
     })
     return had.id

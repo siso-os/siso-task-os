@@ -170,6 +170,40 @@ export function hardJoin(store, house, at, joinFn) {
       }
     }
 
+    // Bind active non-frozen lease places (`work is null`) via canonical PR/issue links or unique repo+branch match.
+    const branchIndex = new Map()
+    for (const w of openWorks) {
+      for (const p of placesByWork.get(w.id) ?? []) {
+        const b = (p.facts?.branch ?? p.facts?.headRefName ?? '').trim().toLowerCase()
+        const r = (p.facts?.repo ?? '').trim().toLowerCase()
+        if (!b || !r || ['main', 'master'].includes(b)) continue
+        const key = `${r}\0${b}`
+        if (!branchIndex.has(key)) branchIndex.set(key, new Set())
+        branchIndex.get(key).add(w.id)
+      }
+    }
+    const freeLeases = store.all("select source, ref, title, url, state, facts from place where work is null and json_extract(facts, '$.lease_id') is not null")
+    for (const lease of freeLeases) {
+      const facts = JSON.parse(lease.facts ?? '{}')
+      if (facts.frozen) continue
+      const refs = facts.pr_ref ? [facts.pr_ref] : []
+      const leaseLinks = extractLinks({ ref: lease.ref, title: lease.title, url: lease.url, facts: { ...facts, refs }, repo: facts.repo, casePattern })
+      const targets = new Set()
+      for (const item of leaseLinks) {
+        if (!MERGE_SCHEMES.has(item.scheme)) continue
+        for (const wid of byKey.get(`${item.scheme}\0${item.ref}`) ?? []) targets.add(wid)
+      }
+      if (!targets.size && facts.repo && facts.branch && !['main', 'master'].includes(String(facts.branch).toLowerCase())) {
+        for (const wid of branchIndex.get(`${String(facts.repo).toLowerCase()}\0${String(facts.branch).toLowerCase()}`) ?? []) targets.add(wid)
+      }
+      if (targets.size === 1) {
+        const [wid] = [...targets]
+        store.run('update place set work = ? where source = ? and ref = ? and work is null', wid, lease.source, lease.ref)
+        if (facts.pr_ref) putLink.run(wid, 'github-pr', String(facts.pr_ref).toLowerCase(), 'lease-bound', 1.0, at)
+        prBound++
+      }
+    }
+
     // Union-find merge across open works sharing a deterministic MERGE_SCHEMES key.
     const hasConflict = (aId, bId) => {
       const aMap = workKeys.get(aId), bMap = workKeys.get(bId)

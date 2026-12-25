@@ -15,6 +15,12 @@ const mutations = [
   ['prose-proof-accepted', 'say.mjs', /throw new Error\(`Show it: "\$\{ref\.slice\(0, 60\)\}" is not a valid proof[^`]+`\)/, "return { kind: 'prose', ref, ok: 1, checked_at: at, says: 'accepted' }", 'dependency.test.mjs'],
   ['private-leaks-on-all', 'privacy.mjs', /if \(item\?\.private === true \|\| item\?\.facts\?\.private === true \|\|/, 'if (false && item?.private === true || item?.facts?.private === true ||', 'privacy.test.mjs'],
   ['invalid-never-passes', 'privacy.mjs', /if \(!never\.ok\) return \{ allow: false, reason: never\.reason, stripQuote: true \}/, 'if (!never.ok) return { ok: true, list: [] }', 'privacy.test.mjs'],
+  ['zombie-outranks-p0', 'score.mjs', /const decay = 2 - 12 \* clamp\(\(daysSince - patience\) \/ Math\.max\(7, patience \* 2\), 0, 1\)/, 'const decay = 60', 'v3.test.mjs'],
+  ['settled-remote-orphan-leaks', 'sources.mjs', /and json_extract\(t\.payload_json, '\$\.settledAt'\) is null/, '', 'v3.test.mjs'],
+  ['score-drift-triggers-sync', 'app.mjs', /const VOLATILE_SYNC_FIELDS = new Set\(\['Score'\]\)/, 'const VOLATILE_SYNC_FIELDS = new Set()', 'v3.test.mjs'],
+  ['open-fails-on-closed-place', 'say.mjs', /update work set said_state = 'open'/, 'update work set said_state = null', 'v3.test.mjs'],
+  ['projection-leaks-private', 'project.mjs', /const isPrivate = work\.private === true \|\| \(work\.places \?\? \[\]\)\.some\(\(place\) => place\.facts\?\.private === true \|\| place\.private === true\)/, 'const isPrivate = false', 'project.test.mjs'],
+  ['projection-unverified-done-claims-built', 'project.mjs', /else if \(mergedPrs\.length > 0 \|\| buildProofs\.length > 0\)/, "else if (mergedPrs.length > 0 || buildProofs.length > 0 || work.state === 'done')", 'project.test.mjs'],
 ]
 function run(dir, file) { return spawnSync('/bin/sh', ['-c', `cd ${JSON.stringify(dir)} && /opt/homebrew/bin/node --no-warnings test/${file}`], { encoding: 'utf8', timeout: 20000 }) }
 test('each planted structural bug makes its targeted gate fail', (t) => {

@@ -62,6 +62,37 @@ export function intentConfidence(item, typed) {
   return { keep: true, confidence, reason }
 }
 
+const MONTHS = { jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11 }
+const DUE_CUE = /\b(?:by|before|past|until|due|deadline|expires?|breaks?\s+after|stops?\s+(?:working\s+)?after|no\s+later\s+than)\b/i
+
+/**
+ * Deterministic deadline extractor: parses ISO (`by 2026-12-31`) or month-day (`past 31 December`, `before Dec 31`)
+ * ONLY when preceded by an explicit deadline cue so historical dates ("asked Nov 14") never create false due dates.
+ */
+export function extractDueDate(text, refMs = Date.now()) {
+  const raw = String(text ?? '')
+  if (!raw || !DUE_CUE.test(raw)) return null
+  const ref = new Date(Number.isFinite(refMs) ? refMs : Date.now())
+  const refYear = ref.getUTCFullYear()
+  const resolve = (year, month, day) => {
+    if (day < 1 || day > 31 || month < 0 || month > 11) return null
+    let y = year
+    if (!y) {
+      const candidate = Date.UTC(refYear, month, day, 23, 59, 59)
+      y = candidate < ref.getTime() - 30 * 864e5 ? refYear + 1 : refYear
+    }
+    const dt = new Date(Date.UTC(y, month, day, 23, 59, 59))
+    return dt.getUTCMonth() === month && dt.getUTCDate() === day ? dt.toISOString() : null
+  }
+  const iso = raw.match(/\b(?:by|before|past|until|due|deadline|expires?|breaks?\s+after|stops?\s+(?:working\s+)?after|no\s+later\s+than)\s+(?:the\s+)?(\d{4})-(\d{2})-(\d{2})\b/i)
+  if (iso) return resolve(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+  const dmy = raw.match(/\b(?:by|before|past|until|due|deadline|expires?|breaks?\s+after|stops?\s+(?:working\s+)?after|no\s+later\s+than)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?\b/i)
+  if (dmy) return resolve(dmy[3] ? Number(dmy[3]) : null, MONTHS[dmy[2].toLowerCase()], Number(dmy[1]))
+  const mdy = raw.match(/\b(?:by|before|past|until|due|deadline|expires?|breaks?\s+after|stops?\s+(?:working\s+)?after|no\s+later\s+than)\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?\b/i)
+  if (mdy) return resolve(mdy[3] ? Number(mdy[3]) : null, MONTHS[mdy[1].toLowerCase()], Number(mdy[2]))
+  return null
+}
+
 const cut = (text, most) => (text.length <= most ? text : `${text.slice(0, Math.ceil(most * 0.6))} […] ${text.slice(-Math.floor(most * 0.4))}`)
 export function chatQuestion(chat, turns, { person, goals = [] }) {
   const shown = turns.length > 60 ? [...turns.slice(0, 15), ...turns.slice(-45)] : turns, room = Math.min(1600, Math.floor(60_000 / Math.max(1, shown.length)))
@@ -73,7 +104,7 @@ Count as unfinished: work they asked for that no answer says is finished, and wo
 Leave out: anything an answer says is done, answered or live; questions that got an answer; informational remarks or FYI status updates; corrections of the agent's manner; passing chatter; steps the agent planned by itself; and anything they later dropped or replaced.
 Put related things together: one entry for one result a person would tick off. Six at most, the ones that matter most first. None is a fine answer.
 
-For each: "title": what will be true when it is done, plain words, ten at most, understandable without the chat. "quote": ${person}'s own words that ask for it, copied exactly, 6 to 25 words, a line that names the thing wanted (never "continue" or "yes"; if they only agreed to an answer's offer, leave the entry out unless they named it themselves). "intent": "action", "goal", "idea", "information" or "question". "left": what is still missing, 20 words at most. "asked": the time stamp of the message that asked. "distance": "now" (days), "month", "year", "ten" (years) or "hundred" (years): how far off the result itself is. "kind": "job", "goal" (a big result with many jobs under it) or "idea" (said as a maybe). "needs_person": true only if it cannot go on without ${person} (a sign-in, money, their hands).${goals.length ? ` "goal": the number of the goal it serves, or null: ${goals.map((goal, n) => `${n + 1}. ${goal}`).join(' ')}` : ''}
+For each: "title": what will be true when it is done, plain words, ten at most, understandable without the chat. "quote": ${person}'s own words that ask for it, copied exactly, 6 to 25 words, a line that names the thing wanted (never "continue" or "yes"; if they only agreed to an answer's offer, leave the entry out unless they named it themselves). "intent": "action", "goal", "idea", "information" or "question". "left": what is still missing, 20 words at most. "asked": the time stamp of the message that asked. "distance": "now" (days), "month", "year", "ten" (years) or "hundred" (years): how far off the result itself is. "kind": "job", "goal" (a big result with many jobs under it) or "idea" (said as a maybe). "due": "YYYY-MM-DD" or null (only if an explicit deadline was stated). "needs_person": true only if it cannot go on without ${person} (a sign-in, money, their hands).${goals.length ? ` "goal": the number of the goal it serves, or null: ${goals.map((goal, n) => `${n + 1}. ${goal}`).join(' ')}` : ''}
 
 Answer with JSON only: {"about": "what this chat was for, 12 words at most", "left": [ … ]}
 ----- chat: ${chat.title} -----
@@ -92,7 +123,10 @@ export async function readChat(store, house, ask, chat, at) {
     if (!one?.title || !one.quote) continue
     const scored = intentConfidence(one, typed)
     if (!scored.keep) continue
-    left.push({ ...one, triage_confidence: scored.confidence, triage_reason: scored.reason })
+    const rawDue = typeof one.due === 'string' && /^\d{4}-\d{2}-\d{2}/.test(one.due) ? new Date(`${one.due.slice(0, 10)}T23:59:59Z`).toISOString() : null
+    const refMs = Date.parse(chat.updated ?? at) || Date.now()
+    const due = rawDue ?? extractDueDate(`${one.title} ${one.left ?? ''} ${one.quote ?? ''}`, refMs)
+    left.push({ ...one, due, triage_confidence: scored.confidence, triage_reason: scored.reason })
     if (left.length >= 6) break
   }
   const answer = { about: said.about ?? chat.title, left, refused: (said.left ?? []).length - left.length }
