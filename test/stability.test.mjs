@@ -169,14 +169,16 @@ test('looking things up goes on while another program holds the file, and the ca
   t.after(() => store.close())
   verbs.add(store, { title: 'Sort the boats' })
   const { ask } = await api(t, { id: 'quay', name: 'Quay', folder, sources: [] }, store)
-  // It lets go only when told to, so an answer that waited for it would never come.
+  // It lets go only when told to.
   const other = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite'
     const db = new DatabaseSync(${JSON.stringify(file)}); db.exec('begin immediate'); console.log('held'); process.stdin.once('data', () => { db.exec('commit'); db.close(); process.exit(0) })`])
   t.after(() => other.kill())
   await new Promise((go) => other.stdout.once('data', go))
-  const began = Date.now()
+  // How long each try for the file would have waited, read as it is made: no clock, so a busy machine changes nothing.
+  const waits = [], exec = store.db.exec.bind(store.db)
+  store.db.exec = (sql) => { if (sql === 'begin immediate') waits.push(store.one('pragma busy_timeout').timeout); return exec(sql) }
   for (const tool of ['work', 'compass', 'read_work']) assert.ok(!(await ask(tool, { id: 'T-1' })).isError)
-  assert.ok(Date.now() - began < 10_000, 'less than one 15-second wait for the lock')
+  assert.ok(waits.length >= 3 && waits.every((ms) => ms === 0), `a look-up waited for the file: ${waits}`)
   const counted = () => store.one("select count(*) n from mcp_call where kind = 'read'").n
   assert.equal(counted(), 0)
   other.stdin.write('go\n')
