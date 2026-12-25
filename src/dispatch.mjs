@@ -115,9 +115,9 @@ export function selectBriefItems(works, { maxItems = 5, suppressed = new Set(), 
     if (excludedFromBrief(w, excl)) { excluded++; return false }
     return true
   })
-  const you = visible.filter((w) => w.state === 'you').sort(compareUrgency)
+  const you = visible.filter((w) => w.state === 'you' || (w.yours && !['done', 'dropped', 'later'].includes(w.state))).sort(compareUrgency)
   const review = visible.filter((w) => w.state === 'review').sort(compareUrgency)
-  const urgent = visible.filter((w) => isReady(w) && ['P0', 'P1'].includes(w.priority)).sort(compareUrgency)
+  const urgent = visible.filter((w) => (isReady(w) || (['lost', 'new', 'next', 'quiet'].includes(w.state) && !(w.blockedBy?.length) && !w.claim && !w.private)) && ['P0', 'P1'].includes(w.priority)).sort(compareUrgency)
 
   const picked = [], seen = new Set()
   const take = (list, role) => {
@@ -210,7 +210,7 @@ export async function brief(store, house, { dryRun = true, maxItems = 5, now = D
 export async function briefAll(entries, { dryRun = true, maxItems = 5, now = Date.now(), sendSelfNote = null, runProbe = null } = {}) {
   const at = new Date(now).toISOString(), day = at.slice(0, 10)
   const cap = Math.max(1, Number(maxItems) || 5)
-  const active = entries.filter(({ house }) => !house?.app?.localOnly && !house?.privacy?.fenced && !house?.dispatch?.exclude_from_all)
+  const active = entries.filter(({ house }) => !house?.privacy?.fenced && !house?.dispatch?.exclude_from_all)
   const pool = []
   let suppressedCount = 0
   const includedHouses = []
@@ -291,16 +291,18 @@ function matchOwner(owners, work) {
   const hay = `${work.project ?? ''} ${work.desk ?? ''} ${work.title ?? ''}`.toLowerCase()
   const repos = new Set((work.places ?? []).map((p) => String(p.facts?.repo ?? '').toLowerCase()).filter(Boolean))
   for (const entry of owners) {
-    if (!entry?.threadId) continue
+    const threadId = entry?.threadId ?? entry?.thread_id ?? entry?.thread ?? null
+    if (!threadId) continue
+    const normalized = { ...entry, threadId, area: entry.area ?? entry.name ?? 'owner' }
     if (Array.isArray(entry.repos) && entry.repos.some((r) => {
       const low = String(r).toLowerCase()
       return repos.has(low) || [...repos].some((have) => have.endsWith(`/${low}`))
-    })) return entry
-    if (Array.isArray(entry.projects) && entry.projects.some((p) => hay.includes(String(p).toLowerCase()))) return entry
+    })) return normalized
+    if (Array.isArray(entry.projects) && entry.projects.some((p) => hay.includes(String(p).toLowerCase()))) return normalized
     if (Array.isArray(entry.keywords) && entry.keywords.some((kw) => {
       try { return new RegExp(String(kw), 'iu').test(hay) } catch { return hay.includes(String(kw).toLowerCase()) }
-    })) return entry
-    if (!entry.repos && !entry.projects && !entry.keywords && entry.area && hay.includes(String(entry.area).toLowerCase())) return entry
+    })) return normalized
+    if (!entry.repos && !entry.projects && !entry.keywords && entry.area && hay.includes(String(entry.area).toLowerCase())) return normalized
   }
   return null
 }

@@ -38,6 +38,7 @@ task-os serve                      # the page: http://localhost:5495, every hous
 | `privacy` | `{ "never": ["pattern"] }`: work with one of these anywhere in it never goes to the app, wherever the app is. A pattern that can't be read keeps everything home |
 | `proof_hosts` | Web addresses that count as proof, such as `["github.com", "quay.example"]`; what lies under them counts too. A link to anywhere else puts the work under "To check". Left out, any link counts |
 | `repo_dirs` | Folders of repositories on this machine, where a commit given as proof is looked up |
+| `checks` | Programs an agent can name as proof: `{ "tests": { "cmd": ["npm", "test"], "cwd": "~/quay", "timeout": 60000 } }`. One that takes longer than `timeout` (milliseconds) is stopped, and the work goes to "To check" |
 | `case_pattern` | How your case numbers look, such as `"QY-\\d+"`. The same number in two places makes them one piece of work |
 | `dispatch` | Who to tell about urgent work nobody has: see [Dispatch](#dispatch) |
 | `app` | An app of the house's own, with screens it makes itself: [APP.md](APP.md). `localOnly: true` refuses any address but this machine and your own network (`.local`, Tailscale's `.ts.net`). `max_changes_per_round` is how many rows one round may write, 250 if left out; the rest wait for the next |
@@ -134,3 +135,8 @@ Run `task-os gather` every 15 minutes, with cron, launchd or systemd. A round th
 | `heartbeat_work`, `release_work` | Keep a claim, or give it back. A claim lasts 45 minutes; a running T3 Code chat that gave its id as `run` keeps it by itself |
 | `finish_work` | Close it with proof: a link, a merged pull request, a commit or a file. What can't be checked goes to "To check" |
 | `add_work`, `block_work`, `triage_work` | Write one down, say what it waits for, sort one |
+
+Agents on your other machines use the same house through `task-os api --host <address> --token-dir <folder>` here and `task-os mcp --remote <url>
+--token-file <file>` there. It listens on this machine or a Tailscale address, never wider. Each house has its own token, in `<house>.token`;
+a house without one, or with `privacy.fenced`, isn't served. While one agent's check or commit is looked at, the others are answered; two house
+checks never run at once.

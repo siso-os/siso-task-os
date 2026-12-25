@@ -41,6 +41,14 @@ export function check(house) {
     if (!compiled.ok) wrong.push(`privacy: ${compiled.reason}`)
   }
   if (house.goal_map != null && !Array.isArray(house.goal_map)) wrong.push('goal_map must be a list of rules')
+  if (house.walls !== undefined && !Array.isArray(house.walls)) wrong.push('walls must be a list')
+  if (house.checks !== undefined && (!house.checks || typeof house.checks !== 'object' || Array.isArray(house.checks))) {
+    wrong.push('checks must be an object mapping check id to { cmd, repo }')
+  }
+  if (house.proof_roots !== undefined && !Array.isArray(house.proof_roots)) wrong.push('proof_roots must be a list')
+  if (house.repo_aliases !== undefined && (!house.repo_aliases || typeof house.repo_aliases !== 'object' || Array.isArray(house.repo_aliases))) {
+    wrong.push('repo_aliases must be an object')
+  }
   if (house.projections !== undefined) {
     if (!Array.isArray(house.projections)) wrong.push('projections is not a list')
     const projSeen = new Set()

@@ -26,9 +26,15 @@ test('what a person said stays said, whatever the next round reads', async () =>
   const all = board(store, house, { now }); assert.equal(all.find((one) => one.id === 'T-1').title, 'Boats by price'); assert.equal(all.find((one) => one.id === 'T-2').state, 'dropped')
 })
 test('the reader joins two that are one, and split takes them apart for good', async () => {
-  const { house } = world([row(1, 'Sort the boat list by price'), row(2, 'The boat list is sorted by price')]), store = openStore(':memory:'), ask = async (question) => (question.startsWith('Two lists') ? [{ n: 1, same: 'T-1' }] : [])
+  const { house } = world([row(1, 'Sort the boat list by price'), row(2, 'The boat list is sorted by price')]), store = openStore(':memory:'), ask = async (question) => [question.startsWith('Two lists') ? { n: 1, same: 'T-1' } : { n: 1, missed: null, into: 'T-1' }]
   assert.equal((await gather(store, house, { now, ask })).joined, 1); assert.equal(board(store, house, { now }).length, 1); assert.equal(board(store, house, { now })[0].places.length, 2)
   assert.equal(verbs.split(store, { id: 'T-1', by: 'Mara' }), 'T-2'); assert.equal((await gather(store, house, { now: now + 1000, ask })).joined, 0); assert.equal(board(store, house, { now }).length, 2)
+})
+test('nothing is folded away while something in it would be missed', async () => {
+  const { house } = world([row(1, 'Eric is signed in on the laptop'), row(2, 'Cam is signed in on the laptop')]), store = openStore(':memory:'), asked = []
+  const ask = async (question) => { asked.push(question); return [question.startsWith('Two lists') ? { n: 1, same: 'T-1' } : { n: 1, missed: 'Cam', into: null }] }
+  assert.equal((await gather(store, house, { now, ask })).joined, 0); assert.equal(titles(store, house, 'moving').length, 2); assert.match(asked[1], /gone: Cam is signed in[^]*stays, T-1: Eric is signed in/)
+  await gather(store, house, { now: now + 1000, ask }); assert.equal(asked.length, 2, 'and it is asked once'); store.close()
 })
 test('an answer that was never on the list joins nothing', async () => { const { house } = world([row(1, 'Sort the boat list by price'), row(2, 'The boat list is sorted by price')]), store = openStore(':memory:'); assert.equal((await gather(store, house, { now, ask: async () => [{ n: 1, same: 'T-99', by: 'x' }] })).joined, 0) })
 test('an agent cannot say done without showing it; a person can', async () => { const { house } = world([row(1, 'Sort the boats')]), store = openStore(':memory:'); await gather(store, house, { now }); assert.throws(() => verbs.done(store, { id: 'T-1', by: 'agent' }), /Show it/); verbs.done(store, { id: '1', by: 'Mara', person: true }); assert.deepEqual(titles(store, house, 'done'), ['Sort the boats']); verbs.open(store, { id: 'T-1', by: 'Mara' }); assert.deepEqual(titles(store, house, 'moving'), ['Sort the boats']) })

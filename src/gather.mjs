@@ -3,10 +3,12 @@
 import { SOURCES } from './sources.mjs'
 import { each, extractDueDate, fold, readChat, readerOf } from './read.mjs'
 import { check } from './check.mjs'
-import { graphOf } from './deps.mjs'
+import { canHandOut, checkFrozenWalls, findPeerCollisions, inferContract } from './contract.mjs'
+import { apartPairs, graphOf } from './deps.mjs'
 import { assignGoals } from './goals.mjs'
 import { recordVelocity } from './guess.mjs'
-import { askAll, hardJoin, near, sameQuestion } from './join.mjs'
+import { askAll, coveredQuestion, hardJoin, near, sameQuestion } from './join.mjs'
+import { buildRepoMap, canonicalRepo } from './paths.mjs'
 import { compileNever, houseNeverPatterns } from './privacy.mjs'
 import { DEFAULT_LEASE_MS } from './say.mjs'
 import { normalizePriority, scoreBoard } from './score.mjs'
@@ -97,17 +99,20 @@ export async function gather(store, house, { now = Date.now(), ask, most = 60, s
   return report
 }
 
-/** Extend active agent claims whose T3 chat is still in `running` state. */
+/** Extend active agent claims whose T3 chat is still in `running` state (never shortens an existing lease; verifies run+token). */
 export function renewRunningClaims(store, now = Date.now()) {
   const running = new Set(store.all("select ref from place where state = 'running'").map((one) => one.ref))
   if (!running.size) return 0
-  const claims = store.all('select work, run, until from claim where until > ?', now)
+  const claims = store.all('select work, run, token, until from claim where until > ?', now)
   let renewed = 0
   store.inOne(() => {
     for (const c of claims) {
       if (running.has(c.run)) {
-        store.run('update claim set until = ? where work = ?', now + DEFAULT_LEASE_MS, c.work)
-        renewed++
+        const nextUntil = now + DEFAULT_LEASE_MS
+        if (nextUntil > c.until) {
+          const r = store.run('update claim set until = ? where work = ? and run = ? and token = ? and until < ?', nextUntil, c.work, c.run, c.token, nextUntil)
+          if (r.changes > 0) renewed++
+        }
       }
     }
   })
@@ -119,8 +124,9 @@ function putPlaces(store, source, places, at) {
     const put = store.db.prepare(`insert into place (source, ref, title, url, state, moved_at, asked_at, seen_at, facts) values (?,?,?,?,?,?,?,?,?)
       on conflict (source, ref) do update set title = excluded.title, url = excluded.url, state = excluded.state, moved_at = excluded.moved_at, asked_at = coalesce(place.asked_at, excluded.asked_at), seen_at = excluded.seen_at, facts = excluded.facts`)
     for (const one of places) put.run(source, one.ref, one.title, one.url ?? null, one.state, one.moved_at ?? null, one.asked_at ?? null, at, JSON.stringify({ ...one.facts, ...(one.make ? { make: true } : {}) }))
-    // A list that no longer names a thing has let it go. Chats only age out of the window, so they are left as they were.
+    // A list that no longer names a thing has let it go. Disappeared path leases also close cleanly on a fresh snapshot.
     store.run("update place set state = 'closed', moved_at = coalesce(moved_at, ?) where source = ? and seen_at < ? and state = 'open' and json_extract(facts, '$.make')", at, source, at)
+    store.run("update place set state = 'closed', moved_at = coalesce(moved_at, ?) where source = ? and seen_at < ? and state = 'running' and json_extract(facts, '$.lease_id') is not null", at, source, at)
   })
 }
 
@@ -222,16 +228,21 @@ const worksOpen = (store) => store.all("select * from work where joined is null 
 async function joinUp(store, ask, at, fenced = new Set()) {
   let joined = 0
   // Older first, so a new find joins what is there and names stay as people know them.
-  const open = worksOpen(store).filter((w) => !fenced.has(w.id)).sort((a, z) => Number(a.id.slice(2)) - Number(z.id.slice(2))), split = new Set(store.all("select ref from kept where what = 'apart'").map((one) => one.ref)), pairs = []
-  open.forEach((work, n) => { const some = near(work.title, open.slice(0, n).filter((one) => !split.has(`${work.id} ${one.id}`)), 5, 0.3); if (some.length) pairs.push({ work, near: some }) })
+  const open = worksOpen(store).filter((w) => !fenced.has(w.id)).sort((a, z) => Number(a.id.slice(2)) - Number(z.id.slice(2))), apart = apartPairs(store, open), pairs = []
+  open.forEach((work, n) => { const some = near(work.title, open.slice(0, n).filter((one) => !apart.has(`${work.id} ${one.id}`)), 5, 0.3); if (some.length) pairs.push({ work, near: some }) })
   const same = await askAll(store, 'same', pairs, sameQuestion, 'same', ask, each, at)
-  store.inOne(() => { for (const [id, into] of same.said) if (into && joinWork(store, id, into, at, 'reader')) joined++ })
-  return { joined, faults: same.faults.map((one) => `joining: ${one}`) }
+  // Nine of the first 52 joins hid something that was asked for, so each two get a second look on their own.
+  const byId = new Map(open.map((one) => [one.id, one])), two = pairs.flatMap(({ work }) => { const stays = byId.get(same.said.get(work.id)); return stays ? [{ work, near: [stays] }] : [] })
+  const covered = await askAll(store, 'covered', two, coveredQuestion, 'into', ask, each, at), gone = new Set()
+  // What was to stay and went itself this round is not what we asked about: that one waits for the next round.
+  store.inOne(() => { for (const [id, into] of covered.said) if (into && !gone.has(into) && joinWork(store, id, into, at, 'reader', apart)) { gone.add(id); joined++ } })
+  return { joined, faults: [...same.faults, ...covered.faults].map((one) => `joining: ${one}`) }
 }
 
-export function joinWork(store, id, into, at, by) {
+/** `apart`: the pairs this caller may not join, not even through a third piece. A person who says `join` gives none. */
+export function joinWork(store, id, into, at, by, apart = null) {
   let end = into; for (let n = 0; n < 9; n++) { const next = store.one('select joined from work where id = ?', end)?.joined; if (!next) break; end = next }
-  if (end === id || !store.one('select 1 from work where id = ? and joined is null', id)) return false
+  if (end === id || apart?.has(`${id} ${end}`) || !store.one('select 1 from work where id = ? and joined is null', id)) return false
   store.run('update work set joined = ? where id = ?', end, id)
   store.run('update place set work = ? where work = ?', end, id)
   store.run('insert or ignore into link (work, scheme, ref, how, confidence, at) select ?, scheme, ref, how, confidence, at from link where work = ?', end, id)
@@ -249,7 +260,15 @@ export function board(store, house, { now = Date.now() } = {}) {
     .map((one) => ({ ...one, facts: JSON.parse(one.facts) }))
     .filter((one) => !one.facts.frozen && (!one.facts.until || Date.parse(one.facts.until) > now))
   const shows = new Map(store.all("select work, line from log where what in ('done', 'dropped') and by = 'reader' order by at").map((one) => [one.work, one.line]))
-  const claims = new Map(store.all('select work, who, run, token, at, until from claim where until > ?', now).map((one) => [one.work, one]))
+  const claims = new Map(store.all('select work, who, run, token, at, until, attempt from claim where until > ?', now).map((one) => [one.work, one]))
+  const contractsByWork = new Map(store.all('select * from contract').map((one) => [one.work, one]))
+  const failedAttemptsByWork = new Map()
+  for (const row of store.all("select work, status, failed from attempt where status in ('stuck', 'handed_off', 'failed')")) {
+    const failed = (() => { try { return JSON.parse(row.failed ?? '[]') } catch { return [] } })()
+    if (failed.length || row.status === 'failed' || row.status === 'stuck') {
+      failedAttemptsByWork.set(row.work, (failedAttemptsByWork.get(row.work) ?? 0) + 1)
+    }
+  }
   const unverifiedProofs = new Map(store.all('select work, kind, ref, by, at, says from proof where ok = 0 order by at').map((one) => [one.work, one]))
   const linksByWork = new Map()
   for (const row of store.all('select work, scheme, ref, how from link')) {
@@ -262,6 +281,18 @@ export function board(store, house, { now = Date.now() } = {}) {
   for (const one of store.all('select * from place where work is not null')) {
     const facts = JSON.parse(one.facts)
     by.set(one.work, [...(by.get(one.work) ?? []), { ...one, facts }])
+  }
+
+  // Preload collision + frozen-wall snapshot ONCE per board() call (eliminates ~1,180 N+1 SQL scans).
+  const repoMap = buildRepoMap(house)
+  const rawLeaseRows = store.all("select work, ref, title, url, facts from place where state = 'running' and json_extract(facts, '$.lease_id') is not null")
+    .map((r) => { const _facts = JSON.parse(r.facts ?? '{}'); return { ...r, _facts, _repo: canonicalRepo(_facts.repo, { repoMap }) } })
+  const collisionSnapshot = {
+    repoMap,
+    frozenRows: rawLeaseRows.filter((r) => r._facts.frozen),
+    leaseRows: rawLeaseRows,
+    activeClaims: store.all('select c.work, c.who, c.run, c.until, w.title, ct.repo, ct.paths from claim c join work w on w.id = c.work left join contract ct on ct.work = c.work where c.until > ?', now)
+      .map((c) => ({ ...c, _repo: canonicalRepo(c.repo, { repoMap }), _paths: JSON.parse(c.paths ?? '[]') })),
   }
 
   // Pass 1: base standing without dependency edges so we know which targets are open vs done/dropped.
@@ -288,10 +319,18 @@ export function board(store, house, { now = Date.now() } = {}) {
     const stands = standing({ ...work, needs_person: places.some((one) => one.facts.needs_person) }, allPlaces, { now, quiet, lossAfter, claim, unverifiedProof, completeSources, youStaleDays })
     const priority = normalizePriority(work.priority) ?? places.map((p) => normalizePriority(p.facts?.severity ?? p.facts?.priority)).find(Boolean) ?? null
     const isPrivatePlace = places.some((one) => one.facts?.private === true)
+    const contract = inferContract(work, allPlaces, house, contractsByWork.get(work.id) ?? null)
+    const frozenWalls = ['done', 'dropped'].includes(stands.state)
+      ? []
+      : checkFrozenWalls(store, house, { repo: contract.repo, paths: contract.paths, title: work.said_title ?? work.title, now, snapshot: collisionSnapshot })
+    const peerCollisions = ['done', 'dropped'].includes(stands.state)
+      ? []
+      : findPeerCollisions(store, house, { workId: work.id, repo: contract.repo, paths: contract.paths, title: work.said_title ?? work.title, run: claim?.run ?? null, now, snapshot: collisionSnapshot }).filter((c) => !(c.kind === 'claim' && c.work === work.id))
     return {
       work, places, allPlaces, claim, unverifiedProof,
       item: {
         id: work.id, title: work.said_title ?? work.title, kind: work.kind, goal: work.said_goal ?? work.goal,
+        parent: contractsByWork.get(work.id)?.parent ?? null,
         project: work.project, desk: work.desk ?? null, who: claim?.who ?? work.said_who ?? work.who, by: work.said_by,
         quote: work.quote, left: work.left_over, about: work.about, asked: work.asked_at, due: work.due_at ?? null,
         priority, said_until: work.said_until ?? null, said_seen: work.said_seen ?? null,
@@ -301,11 +340,13 @@ export function board(store, house, { now = Date.now() } = {}) {
         shows: work.ended_as ? shows.get(work.id)?.replace(/^\S+: /, '') : null,
         checked: work.checked_at, private: isPrivatePlace,
         times: new Set(places.map((one) => one.facts.chat_ref).filter(Boolean)).size,
-        claim: claim ? { who: claim.who, run: claim.run, token: claim.token, until: new Date(claim.until).toISOString(), ...(claim.derived ? { derived: true } : {}) } : null,
+        claim: claim ? { who: claim.who, run: claim.run, token: claim.token, ...(claim.attempt ? { attempt: claim.attempt } : {}), until: new Date(claim.until).toISOString(), ...(claim.derived ? { derived: true } : {}) } : null,
+        contract, frozenWalls, peerCollisions,
+        failedAttempts: failedAttemptsByWork.get(work.id) ?? 0,
         unverifiedProof: unverifiedProof ? { kind: unverifiedProof.kind, ref: unverifiedProof.ref, by: unverifiedProof.by, says: unverifiedProof.says } : null,
         links: linksByWork.get(work.id) ?? [],
         ...stands, days: Math.round(stands.days * 10) / 10,
-        places: allPlaces.map(({ source, ref, title, url, state, moved_at, facts }) => ({ source, ref, title: facts.chat ?? title, url, state, moved: moved_at, private: facts?.private === true })),
+        places: allPlaces.map(({ source, ref, title, url, state, moved_at, facts }) => ({ source, ref, title: facts.chat ?? title, url, state, moved: moved_at, private: facts?.private === true, needs_person: facts?.needs_person === true })),
       },
     }
   })
@@ -339,6 +380,7 @@ export function board(store, house, { now = Date.now() } = {}) {
   const scored = scoreBoard(syncedItems, { now, quiet, freesMap: graph.freesMap, openFreesCount: graph.openFreesCount, focusGoal: house?.focus_goal ?? null })
   return syncedItems.map((item) => {
     const s = scored.get(item.id)
-    return { ...item, score: s?.score ?? 0, bucket: s?.bucket ?? 'BACKLOG', scoreParts: s?.parts ?? null }
+    const handOut = canHandOut(item, { house, failedCount: item.failedAttempts ?? 0 })
+    return { ...item, score: s?.score ?? 0, bucket: s?.bucket ?? 'BACKLOG', scoreParts: s?.parts ?? null, canHandOut: handOut.ok, handOutBlockers: handOut.reasons }
   })
 }

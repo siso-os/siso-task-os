@@ -150,8 +150,8 @@ test('verifyProof blocks secret and credential file paths while allowing normal 
 test('briefAll unifies non-fenced houses with <=5 cap, filters brief_exclude bleed, and dispatch uses structured owners with max_actions', async () => {
   const s1 = openStore(':memory:'), s2 = openStore(':memory:'), s3 = openStore(':memory:')
   const h1 = { id: 'main', name: 'Main', dispatch: { brief_exclude: ['\\bpartner\\b'], owners: [{ area: 'core', repos: ['harbor-org/core'], keywords: ['gateway'], threadId: 'thread-core' }], max_actions: 2 } }
-  const h2 = { id: 'partner', name: 'Partner', dispatch: {} }
-  const h3 = { id: 'fenced', name: 'Fenced', app: { localOnly: true }, dispatch: {} }
+  const h2 = { id: 'partner', name: 'Partner', app: { localOnly: true }, dispatch: {} }
+  const h3 = { id: 'fenced', name: 'Fenced', privacy: { fenced: true }, dispatch: {} }
 
   const m1 = verbs.add(s1, { title: 'Publish OAuth consent', priority: 'P0', due: '2026-12-31', now: NOW - 86400_000 })
   s1.run("update work set yours = 'Press Publish app' where id = ?", m1)

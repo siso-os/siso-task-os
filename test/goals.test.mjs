@@ -53,3 +53,11 @@ test('a hundred non-chat roots achieve at least ninety-five percent assignment w
   const report = await assignGoals(store, h, { at }); const assigned = store.all("select * from goal_assignment where goal_id is not null").length
   assert.ok(assigned >= 95); assert.equal(store.all("select * from goal_assignment where goal_id not in ('1','2')").length, 0); assert.equal(report.faults.length, 0); store.close()
 })
+
+test('a goal said while writing a piece down beats the keyword rules, and a guess stays a guess', async () => {
+  const store = openStore(':memory:'), h = house({ goal_map: [{ goal: 1, keywords: 'sail' }] }), of = (id) => { const { goal, said_goal } = store.one('select goal, said_goal from work where id = ?', id); return [goal, said_goal] }
+  const said = verbs.add(store, { title: 'Sail further next year', goal: 2, now: at }), left = verbs.add(store, { title: 'Sail on Sunday', goal: '', now: at })
+  await assignGoals(store, h, { at }); assert.deepEqual(of(said), ['2', '2']); assert.deepEqual(of(left), ['1', null])
+  const part = (id) => verbs.splitWork(store, { id, parts: ['Mend the big sail'], now: at }).children[0]
+  assert.deepEqual(of(part(said)), ['2', '2']); assert.deepEqual(of(part(left)), ['1', null]); store.close()
+})
