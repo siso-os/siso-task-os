@@ -140,6 +140,8 @@ export async function orphans(one, { now }) {
         join orchestration_v2_projection_runs r on r.thread_id = t.thread_id
           and r.ordinal = (select max(z.ordinal) from orchestration_v2_projection_runs z where z.thread_id = t.thread_id)
         where t.updated_at > ? and t.deleted_at is null
+          and json_extract(t.payload_json, '$.settledAt') is null
+          and coalesce(json_extract(t.payload_json, '$.settledOverride'), '') <> 'settled'
           and json_type(t.payload_json, '$.delegatedFrom') = 'object'
           and r.status in ('failed', 'interrupted')
           and not exists (select 1 from orchestration_v2_projection_runs z where z.thread_id = t.thread_id and z.status = 'completed')
@@ -264,4 +266,136 @@ export async function command(one, { folder }) {
   return out
 }
 
-export const SOURCES = { chats, github, steps, command, orphans }
+/** Read-only active lease adapter (e.g. path lease plane JSON): surfaces live agent work without manual claims. */
+export async function leases(one, { now, folder, house = null } = {}) {
+  const text = one.run ? await run(one.run, { timeout: one.timeout ?? 20_000, cwd: folder }) : fs.readFileSync(home(one.file, folder), 'utf8')
+  const parsed = JSON.parse(text)
+  const list = Array.isArray(parsed) ? parsed : (parsed?.leases ?? [])
+  const keep = keeps(one)
+  const repoFullMap = new Map()
+  for (const src of house?.sources ?? []) {
+    if (src?.kind !== 'github') continue
+    for (const full of src.repos ?? []) {
+      const clean = String(full).trim().toLowerCase()
+      if (!clean.includes('/')) continue
+      repoFullMap.set(clean, clean)
+      repoFullMap.set(clean.split('/').pop(), clean)
+    }
+  }
+  for (const [k, v] of Object.entries(one.repo_map ?? {})) {
+    const clean = String(v).trim().toLowerCase()
+    if (clean.includes('/')) repoFullMap.set(String(k).trim().toLowerCase(), clean)
+  }
+  const repos = Array.isArray(one.repos) ? new Set(one.repos.flatMap((r) => {
+    const low = String(r).trim().toLowerCase()
+    return low.includes('/') ? [low, low.split('/').pop()] : [low]
+  })) : null
+  const out = []
+  for (const row of list) {
+    const id = String(row.id ?? row.lease_id ?? '').trim()
+    if (!id) continue
+    const until = row.expires_at_iso ?? row.until ?? null
+    if (until && Date.parse(until) <= now) continue
+    const rawRepo = row.repo ? String(row.repo).trim().toLowerCase() : null
+    const shortRepo = rawRepo ? rawRepo.split('/').pop() : null
+    if (repos && rawRepo && !repos.has(rawRepo) && !repos.has(shortRepo)) continue
+    const fullRepo = rawRepo ? (rawRepo.includes('/') ? rawRepo : (repoFullMap.get(shortRepo) ?? rawRepo)) : null
+    const paths = Array.isArray(row.paths) ? row.paths : (row.paths ? [String(row.paths)] : [])
+    const title = String(row.goal ?? paths.join(', ') ?? id).replace(/\s+/g, ' ').trim().slice(0, 200)
+    if (!keep(`${fullRepo ?? ''} ${row.owner ?? ''} ${title} ${paths.join(' ')}`)) continue
+
+    // Normalize bare PR numbers ("359", "#359"), canonical refs, full URLs, or "(PR 1741)" in goal into URL + owner/repo!N.
+    let url = null, prRef = null
+    const rawPr = row.pr != null && String(row.pr).trim() !== '' ? String(row.pr).trim() : null
+    if (rawPr) {
+      const urlMatch = rawPr.match(/^https?:\/\/github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/(\d+)/i)
+      const refMatch = rawPr.match(/^([a-z0-9_.-]+\/[a-z0-9_.-]+)[!#](\d+)$/i)
+      const numMatch = rawPr.match(/^#?(\d+)$/)
+      if (urlMatch) {
+        url = rawPr; prRef = `${urlMatch[1].toLowerCase()}!${urlMatch[2]}`
+      } else if (refMatch) {
+        prRef = `${refMatch[1].toLowerCase()}!${refMatch[2]}`
+        url = `https://github.com/${refMatch[1].toLowerCase()}/pull/${refMatch[2]}`
+      } else if (numMatch && fullRepo?.includes('/')) {
+        prRef = `${fullRepo}!${numMatch[1]}`
+        url = `https://github.com/${fullRepo}/pull/${numMatch[1]}`
+      } else if (/^https?:\/\//i.test(rawPr)) {
+        url = rawPr
+      }
+    } else if (fullRepo?.includes('/')) {
+      const goalPr = title.match(/\bPR\s*#?(\d+)\b/i)
+      if (goalPr) {
+        prRef = `${fullRepo}!${goalPr[1]}`
+        url = `https://github.com/${fullRepo}/pull/${goalPr[1]}`
+      }
+    }
+
+    const frozen = /^(?:frozen|dropped)\b/i.test(title) || /(?:freeze|dropped)$/i.test(String(row.owner ?? '').trim())
+    out.push({
+      ref: `${one.id}:${id}`,
+      title,
+      state: 'running',
+      url,
+      moved_at: iso(row.created_at_iso ?? row.at ?? now),
+      asked_at: iso(row.created_at_iso ?? row.at ?? now),
+      make: false,
+      facts: {
+        who: row.owner ?? 'agent',
+        lease_id: id,
+        repo: fullRepo,
+        branch: row.branch ?? null,
+        pr_ref: prRef,
+        frozen,
+        paths: paths.slice(0, 12),
+        until: iso(until),
+        goal: row.goal ?? null,
+      },
+    })
+  }
+  return out
+}
+
+/** Read-only local Claude task directory reader (`~/.claude/tasks`): mirrors in-progress/pending tasks without hooks. */
+export async function claudeTasks(one, { now }) {
+  const root = home(one.folder ?? '~/.claude/tasks')
+  if (!root || !fs.existsSync(root)) return []
+  const keep = keeps(one), cutoff = now - Number(one.days ?? 7) * DAY, out = []
+  const walk = (dir, depth = 0) => {
+    if (depth > 2) return
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = `${dir}/${entry.name}`
+      if (entry.isDirectory()) { walk(full, depth + 1); continue }
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const stat = fs.statSync(full, { throwIfNoEntry: false })
+      if (!stat || stat.mtimeMs < cutoff) continue
+      let data
+      try { data = JSON.parse(fs.readFileSync(full, 'utf8')) } catch { continue }
+      const tasks = Array.isArray(data) ? data : (Array.isArray(data?.tasks) ? data.tasks : [data])
+      for (const task of tasks) {
+        const status = String(task?.status ?? '').toLowerCase()
+        if (!['in_progress', 'pending', 'running'].includes(status)) continue
+        const subject = String(task?.subject ?? task?.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+        if (!subject || !keep(`${subject} ${task?.description ?? ''}`)) continue
+        const tid = String(task?.id ?? entry.name.replace(/\.json$/, ''))
+        out.push({
+          ref: `${one.id}:${entry.name}:${tid}`,
+          title: subject,
+          state: status === 'in_progress' || status === 'running' ? 'running' : 'open',
+          url: null,
+          moved_at: iso(stat.mtimeMs),
+          asked_at: iso(stat.mtimeMs),
+          make: one.make === true,
+          facts: {
+            who: task?.owner ?? 'agent-task',
+            claude_task_id: tid,
+            left: task?.description ? String(task.description).slice(0, 200) : null,
+          },
+        })
+      }
+    }
+  }
+  walk(root)
+  return out
+}
+
+export const SOURCES = { chats, github, steps, command, orphans, leases, 'claude-tasks': claudeTasks }

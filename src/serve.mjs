@@ -77,7 +77,7 @@ export function server(houses, { who = deviceOf, stores, run } = {}) {
       if (from ? !devices.has(await who(from)) : !['127.0.0.1', 'localhost', '[::1]'].includes(host)) return say(403, 'This device is not on the list for Task OS.\n', 'text/plain')
       const { pathname } = new URL(req.url, 'http://task-os')
       if (pathname === '/api/stamp' && req.method === 'GET') return say(200, { stamp: stampOf(open) })
-      if (pathname === '/api/board' && req.method === 'GET') return say(200, picture(open))
+      if (pathname === '/api/board' && req.method === 'GET') { logVisit(open, pathname, !from); return say(200, picture(open)) }
       if (['/api/do', '/api/app'].includes(pathname) && req.method === 'POST') {
         const origin = req.headers.origin && new URL(req.headers.origin).host
         if (origin !== req.headers.host || !/^application\/json/.test(req.headers['content-type'] ?? '')) return say(403, { error: 'Only the page itself may change things.' })
@@ -95,7 +95,15 @@ export function server(houses, { who = deviceOf, stores, run } = {}) {
       if (!['GET', 'HEAD'].includes(req.method)) return say(405, { error: 'Read only' })
       const file = path.join(WEB, pathname === '/' ? 'index.html' : decodeURIComponent(pathname))
       if (path.relative(WEB, file).startsWith('..') || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return say(404, 'Nothing here\n', 'text/plain')
+      if (pathname === '/' || pathname === '/index.html') logVisit(open, pathname, !from)
       say(200, fs.readFileSync(file), TYPES[path.extname(file)] ?? 'application/octet-stream')
     } catch (error) { console.error(`task-os: ${req.method} ${error.message}`); if (!res.headersSent) say(500, { error: 'That did not work. Try again in a moment.' }); else res.end() }
   })
+}
+
+/** Lightweight access telemetry (no PII) so unused surfaces can be measured before deletion. */
+function logVisit(open, pathname, local) {
+  const folder = open[0]?.house?.folder
+  if (!folder || open[0]?.house?.db === ':memory:') return
+  try { fs.appendFileSync(path.join(folder, 'web-access.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), path: pathname, local })}\n`) } catch { /* read-only or ephemeral */ }
 }

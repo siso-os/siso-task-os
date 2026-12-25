@@ -251,11 +251,13 @@ async function put(store, call, memo, table, some, budget, report) {
   }
   return sentCount
 }
+const VOLATILE_SYNC_FIELDS = new Set(['Score'])
 const changed = (values, sent = {}) => Object.fromEntries(Object.entries(values).filter(([key, value]) => (value ?? null) !== (sent[key] ?? null)).map(([key, value]) => [key, value ?? '']))
+const hasMaterialChange = (values, sent = {}) => Object.keys(changed(values, sent)).some((key) => !VOLATILE_SYNC_FIELDS.has(key))
 
 async function send(store, house, call, memo, parts, all, aims, home, decisions, people, report, budget, address) {
   const goals = aims.map((goal) => ({ ref: goal.id, values: { Goal: goal.title, 'How far': DISTANCE_WORDS[goal.distance], 'Days off': goal.guesses.at(-1) ? Math.round(goal.guesses.at(-1).days) : null, Jobs: goal.of, Done: goal.done, Lost: goal.lost, Compression: goal.compression?.text ?? null, 'What would speed it up': goal.left ?? null } }))
-  const due = (some) => some.flatMap((one) => { const had = memo.get(one.ref); return had && !Object.keys(changed(one.values, had.sent)).length ? [] : [{ ...one, ...had }].map((each) => ({ ...each, values: one.values })) })
+  const due = (some) => some.flatMap((one) => { const had = memo.get(one.ref); return had && !hasMaterialChange(one.values, had.sent) ? [] : [{ ...one, ...had }].map((each) => ({ ...each, values: one.values })) })
   await put(store, call, memo, 'Goals', due(goals), budget, report)
   const rows = new Map(goals.map((goal) => [goal.ref.slice(2), memo.get(goal.ref)?.row]).filter(([, r]) => r)), here = new Set(), some = []
   for (const one of all) {

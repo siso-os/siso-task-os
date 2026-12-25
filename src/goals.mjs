@@ -11,7 +11,9 @@ function matchGoalRule(rule, work, places) {
   const repos = new Set(places.map((p) => p.facts?.repo?.toLowerCase()).filter(Boolean))
   const labels = new Set(places.flatMap((p) => p.facts?.labels ?? []).map((l) => String(l).toLowerCase()))
   const projects = new Set([work.project, work.desk, ...places.map((p) => p.facts?.project), ...places.map((p) => p.facts?.desk)].filter(Boolean).map((s) => String(s).toLowerCase()))
-  const hay = `${work.said_title ?? work.title} ${work.left_over ?? ''} ${work.project ?? ''} ${work.desk ?? ''} ${places.map((p) => `${p.source} ${p.ref} ${p.title}`).join(' ')}`
+  // Exclude raw GitHub `owner/repo[#!]N` prefixes from keyword matching (explicit `rule.repo` matches repos safely).
+  const safeRef = (ref) => (/^[a-z0-9_.-]+\/[a-z0-9_.-]+[#!]\d+$/i.test(String(ref ?? '')) ? '' : String(ref ?? ''))
+  const hay = `${work.said_title ?? work.title} ${work.left_over ?? ''} ${work.project ?? ''} ${work.desk ?? ''} ${places.map((p) => `${p.source} ${safeRef(p.ref)} ${p.title}`).join(' ')}`
 
   const checks = []
   if (rule.source) checks.push([rule.source].flat().some((s) => sources.has(s)))

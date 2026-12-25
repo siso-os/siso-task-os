@@ -27,6 +27,9 @@ const HELP = `task-os: every open piece of work, read from where it already happ
   task-os open T-12             open again                                task-os join T-3 T-12 / split T-12
 
   task-os gather                read everything once (--most 60 chats)    task-os guess      guess goals & velocity
+  task-os project [--send]      project verified client status (task-os.client-status.v1; dry-run by default)
+  task-os brief [--all] [--send] capped (<=5) probe-verified daily founder brief (--all unifies non-fenced houses)
+  task-os compass [--static]    compact (<=200 tok) directional compass (focus goal, fleet leases, top ready, drift)
   task-os dispatch [--send]     check P0/P1 owner-thread escalations (dry-run by default; --digest for self-note)
   task-os benchmark [--rounds]  measure warm gather latency p95 & RSS against <15s / <500 MB gates
   task-os serve                 the page, on this machine (--port 5495)   task-os mcp        the door for agents
@@ -36,15 +39,15 @@ const HELP = `task-os: every open piece of work, read from where it already happ
 
 Several houses on one machine: --house <name>. What is read, and from where: house.json (docs/HOUSE.md).`
 
-const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit']
-const BOOL_OPTS = ['json', 'help', 'force', 'version', 'follow', 'send', 'digest', 'warm', 'person']
+const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit', 'max', 'id', 'repo']
+const BOOL_OPTS = ['json', 'help', 'force', 'version', 'follow', 'send', 'digest', 'warm', 'person', 'all', 'static']
 const { values: flag, positionals: said } = parseArgs({
   allowPositionals: true,
   options: Object.fromEntries(STRING_OPTS.map((name) => [name, { type: 'string' }]).concat(BOOL_OPTS.map((name) => [name, { type: 'boolean' }]))),
 })
 
 // Words that are no verb are looked for: "task-os phone test" is "task-os list phone test". With a T-12 behind it, it was a verb spelt wrong.
-const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'take', 'claim', 'heartbeat', 'release', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
+const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'take', 'claim', 'heartbeat', 'release', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
 const [verb, ...rest] = said.length && !VERBS.includes(said[0]) && !said.some((word) => /^T-\d+$/i.test(word)) ? ['list', ...said] : said
 const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) : value), by = flag.by ?? process.env.TASK_OS_BY ?? 'command line'
 
@@ -62,7 +65,13 @@ async function main() {
     if (flag.follow) followCode()
     return server(open).listen(port, '127.0.0.1', () => print(`${open.map((one) => one.name).join(' and ')}: http://localhost:${port}`))
   }
-  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'ready', 'goals', 'gather', 'guess', 'dispatch', 'benchmark', 'app'].includes(verb))) {
+  if (verb === 'brief' && flag.all && !flag.house) {
+    const { briefAll } = await import('../src/dispatch.mjs')
+    const entries = Object.keys(houses()).map((name) => { const house = openHouse(name); return { house, store: openStore(house.db) } })
+    const out = await briefAll(entries, { dryRun: !flag.send, maxItems: Number(flag.max ?? 5) })
+    return print(flag.json ? out : `${out.dryRun ? '[DRY RUN] ' : out.sent ? '[SENT] ' : `[SKIPPED: ${out.why}] `}${out.text}`)
+  }
+  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'ready', 'goals', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app'].includes(verb))) {
     for (const name of Object.keys(houses())) { const house = openHouse(name); if (!flag.json) print(`\n# ${house.name}`); await one(house) }
     return
   }
@@ -133,13 +142,42 @@ async function one(house) {
   }
   if (verb === 'gather') {
     const report = await gather(store, house, { most: Number(flag.most ?? 60), say: (words) => flag.json || console.error(words) })
-    // The app comes last, and an app that doesn't answer never spoils the reading.
-    if (house.app?.link) try { const did = await (await import('../src/app.mjs')).appRound(store, house); flag.json || console.error(appSays(did)); report.faults.push(...did.faults) } catch (error) { report.faults.push(`the app: ${error.message}`) }
-    print(flag.json ? report : `${report.made} new, ${report.hardJoined ?? 0} hard-joined (${report.joined} total), ${report.prBound ?? 0} PRs bound, ${report.finished} found finished, in ${Math.round(report.took / 1000)} s.${report.faults.length ? `\nNot read:\n${report.faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`)
+    // The app comes last, and an app that doesn't answer never spoils the reading. Skipped when `app.enabled === false`.
+    if (house.app?.link && house.app?.enabled !== false) try { const did = await (await import('../src/app.mjs')).appRound(store, house); flag.json || console.error(appSays(did)); report.faults.push(...did.faults) } catch (error) { report.faults.push(`the app: ${error.message}`) }
+    // Run enabled status projections independently of unrelated gather faults (skip only if a projection's own source failed).
+    if (house.projections?.some((p) => p.enabled !== false)) {
+      try {
+        const failedSources = new Set(Object.entries(report.sources).filter(([, s]) => s.fault).map(([id]) => id))
+        const { runProjections } = await import('../src/project.mjs')
+        const proj = runProjections(store, house, { send: true, failedSources })
+        report.projections = proj.results
+        report.faults.push(...proj.faults)
+      } catch (error) { report.faults.push(`projections: ${error.message}`) }
+    }
+    const projNote = report.projections?.length ? ` Projections: ${report.projections.map((r) => `${r.id}=${r.status}(${r.items})`).join(', ')}.` : ''
+    print(flag.json ? report : `${report.made} new, ${report.hardJoined ?? 0} hard-joined (${report.joined} total), ${report.prBound ?? 0} PRs bound, ${report.finished} found finished, in ${Math.round(report.took / 1000)} s.${projNote}${report.faults.length ? `\nNot read:\n${report.faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`)
     if (Object.values(report.sources).length && Object.values(report.sources).every((source) => source.fault)) process.exitCode = 1
     return
   }
+  if (verb === 'project') {
+    const { runProjections } = await import('../src/project.mjs')
+    const out = runProjections(store, house, { send: Boolean(flag.send), force: Boolean(flag.force), only: flag.id || null })
+    if (out.faults.length) process.exitCode = 1
+    return print(flag.json ? out : out.results.length
+      ? out.results.map((r) => `${r.id}: ${r.status} (${r.items} item(s)${r.skipped?.private ? `, ${r.skipped.private} private skipped` : ''}${r.error ? ` — ${r.error}` : ''})${r.payload?.items?.length ? `\n${r.payload.items.map((i) => `  - ${i.external_id} (${i.work_id}) -> ${i.stage} [${i.evidence_kind} @ ${i.evidence_at.slice(0, 10)}]`).join('\n')}` : ''}`).join('\n')
+      : 'No projections configured in house.json.')
+  }
   if (verb === 'guess') return print(await guess(store, house, { force: flag.force }))
+  if (verb === 'brief') {
+    const { brief } = await import('../src/dispatch.mjs')
+    const out = await brief(store, house, { dryRun: !flag.send, maxItems: Number(flag.max ?? 5) })
+    return print(flag.json ? out : `${out.dryRun ? '[DRY RUN] ' : out.sent ? '[SENT] ' : `[SKIPPED: ${out.why}] `}${out.text}`)
+  }
+  if (verb === 'compass') {
+    const { formatCompass, fullCompass, staticCompass } = await import('../src/compass.mjs')
+    const data = flag.static ? staticCompass(house) : fullCompass(store, house, { repo: flag.repo, limit: Number(flag.limit ?? 3) })
+    return print(flag.json ? data : formatCompass(data))
+  }
   if (verb === 'dispatch') {
     const { dispatch } = await import('../src/dispatch.mjs')
     const out = await dispatch(store, house, { dryRun: !flag.send, digest: Boolean(flag.digest) })

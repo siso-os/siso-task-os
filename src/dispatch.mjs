@@ -1,10 +1,10 @@
-// Safe escalation and owner-thread dispatch for unclaimed P0/P1 work.
+// Safe escalation, probe-verified daily founder brief (<=5 items), and owner-thread dispatch for unclaimed P0/P1 work.
 // Structural walls enforced in code:
 // - Dry-run by default (`dryRun: true`).
-// - NEVER sends to a client chat, client-desk `page say`, or `assistant-reply` (only owner T3 threads or at-most-1/day self-note digest).
+// - NEVER sends to a client chat, client-desk `page say`, or `assistant-reply` (only owner T3 threads or at-most-1/day self-note brief).
+// - Separate delivery state (`brief_queued` / `brief_sent` / `brief_failed` in `log`) so a failed send retries cleanly while sent briefs dedupe 1/day.
 // - Optional house-configured guard notes (e.g. DEV-only scope) are stamped automatically on outgoing dispatches.
-// - Deduped in `log` per (work, state) so no item nags repeatedly.
-// - Owner lookup tables (OWNERS-NOW.md style) validate headers loudly and refuse to parse silently if table shape changed.
+// - Owner lookup tables validate headers loudly and refuse to parse silently if table shape changed.
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -12,7 +12,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { board } from './gather.mjs'
 import { home } from './house.mjs'
-import { isReady, priorityRank } from './score.mjs'
+import { compareUrgency, isReady, priorityRank } from './score.mjs'
+import { mark } from './store.mjs'
 
 const exec = promisify(execFile)
 
@@ -47,26 +48,270 @@ export function resolveT3Binary(runtimeFile = path.join(os.homedir(), '.t3/userd
   return 't3'
 }
 
-/** Build a concise daily digest for the owner's own self-note channel (never a client channel). */
-export function buildDigest(house, works, { maxItems = 8 } = {}) {
-  const you = works.filter((w) => w.state === 'you').slice(0, 4)
-  const urgent = works.filter((w) => isReady(w) && ['P0', 'P1'].includes(w.priority)).sort((a, z) => (z.score ?? 0) - (a.score ?? 0)).slice(0, maxItems)
-  const review = works.filter((w) => w.state === 'review').slice(0, 4)
+/**
+ * Run declarative read-only `house.probes` against candidate items (`[{ id, match, cmd, ok_pattern, expect_exit }]`).
+ * Passing probes suppress already-solved items from the founder brief so zombies never nag.
+ */
+export async function runProbes(house, candidates, { runProbe = null } = {}) {
+  const specs = Array.isArray(house?.probes) ? house.probes : []
+  if (!specs.length || !candidates.length) return new Map()
+  const runner = runProbe ?? (async (cmd, cwd) => {
+    try {
+      const { stdout, stderr } = await exec(cmd[0], cmd.slice(1), { timeout: 15_000, cwd })
+      return { exit: 0, output: `${stdout}\n${stderr}` }
+    } catch (error) {
+      return { exit: typeof error.code === 'number' ? error.code : 1, output: `${error.stdout ?? ''}\n${error.stderr ?? ''}` }
+    }
+  })
+  const cache = new Map(), resolved = new Map()
+  for (const item of candidates) {
+    const hay = `${item.title} ${item.yours ?? ''} ${item.left ?? ''}`
+    for (const spec of specs) {
+      if (!spec?.match || !Array.isArray(spec.cmd) || !spec.cmd.length) continue
+      let re
+      try { re = new RegExp(spec.match, 'iu') } catch { continue }
+      if (!re.test(hay)) continue
+      const key = JSON.stringify(spec.cmd)
+      const outcome = cache.has(key) ? cache.get(key) : await runner(spec.cmd, house.folder)
+      cache.set(key, outcome)
+      const exitOk = outcome.exit === (spec.expect_exit ?? 0)
+      const patternOk = spec.ok_pattern ? new RegExp(spec.ok_pattern, 'iu').test(outcome.output ?? '') : true
+      if (exitOk && patternOk) {
+        resolved.set(item.id, { probe: spec.id ?? spec.cmd[0], says: `probe ${spec.id ?? spec.cmd[0]} passed` })
+        break
+      }
+    }
+  }
+  return resolved
+}
+
+function compileExclude(raw) {
+  if (!raw) return null
+  const list = Array.isArray(raw) ? raw.filter(Boolean) : [raw]
+  if (!list.length) return null
+  const compiled = []
+  for (const pat of list) {
+    try { compiled.push(new RegExp(String(pat), 'iu')) } catch { /* ignore invalid */ }
+  }
+  return compiled.length ? compiled : null
+}
+
+function excludedFromBrief(work, patterns) {
+  if (!patterns?.length) return false
+  const hay = `${work.title ?? ''} ${work.yours ?? ''} ${work.project ?? ''} ${work.desk ?? ''}`
+  return patterns.some((re) => re.test(hay))
+}
+
+/**
+ * Select and format the verified founder brief: strictly sorted by priority -> due date -> trust-decay score,
+ * probe-filtered, exclude-filtered, and capped at `maxItems` total (default 5) so the owner reads it in <30s.
+ */
+export function selectBriefItems(works, { maxItems = 5, suppressed = new Set(), exclude = null } = {}) {
+  const cap = Math.max(1, Number(maxItems) || 5)
+  const excl = compileExclude(exclude)
+  let excluded = 0
+  const visible = works.filter((w) => {
+    if (suppressed.has(w.id)) return false
+    if (excludedFromBrief(w, excl)) { excluded++; return false }
+    return true
+  })
+  const you = visible.filter((w) => w.state === 'you').sort(compareUrgency)
+  const review = visible.filter((w) => w.state === 'review').sort(compareUrgency)
+  const urgent = visible.filter((w) => isReady(w) && ['P0', 'P1'].includes(w.priority)).sort(compareUrgency)
+
+  const picked = [], seen = new Set()
+  const take = (list, role) => {
+    for (const item of list) {
+      if (picked.length >= cap) break
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      picked.push({ role, item })
+    }
+  }
+  take(you, 'you')
+  take(review, 'review')
+  take(urgent, 'urgent')
+  return {
+    picked,
+    totals: { you: you.length, review: review.length, urgent: urgent.length, suppressed: suppressed.size, excluded },
+  }
+}
+
+function briefLine({ role, item, houseTag = null }, index = null) {
+  const tag = [item.priority, item.due ? `due ${item.due.slice(0, 10)}` : null].filter(Boolean).join(' · ')
+  const badge = tag ? ` [${tag}]` : ''
+  const action = role === 'you' ? (item.yours || item.title) : role === 'review' ? `${item.title} (check: ${item.unverifiedProof?.ref ?? item.proof ?? 'unverified'})` : item.title
+  const prefix = index != null ? `${index + 1}. ` : '- '
+  const idPart = houseTag ? `[${houseTag} ${item.id}]` : item.id
+  return `${prefix}${idPart}${badge}: ${action}`
+}
+
+/** Build a concise, urgency-sorted daily digest capped at `maxItems` (default 5) for the owner's self-note channel. */
+export function buildDigest(house, works, { maxItems = 5, suppressed = new Set() } = {}) {
+  const { picked, totals } = selectBriefItems(works, { maxItems, suppressed, exclude: house?.dispatch?.brief_exclude })
   const note = house.dispatch?.digest_note ? ` (${house.dispatch.digest_note})` : ''
   const lines = [`Task OS · ${house.name}${note}`]
-  if (you.length) lines.push(`Waits on you (${you.length}):`, ...you.map((w) => `- ${w.id}: ${w.yours || w.title}`))
-  if (review.length) lines.push(`To check (${review.length}):`, ...review.map((w) => `- ${w.id}: ${w.title} (${w.unverifiedProof?.ref ?? w.proof ?? 'unverified'})`))
-  if (urgent.length) lines.push(`Unclaimed P0/P1 (${urgent.length}):`, ...urgent.map((w) => `- ${w.id} [${w.priority}]: ${w.title}`))
+  const groups = [
+    ['you', 'Waits on you'],
+    ['review', 'To check'],
+    ['urgent', 'Unclaimed P0/P1'],
+  ]
+  for (const [role, heading] of groups) {
+    const rows = picked.filter((entry) => entry.role === role)
+    if (rows.length) lines.push(`${heading} (${rows.length}${totals[role] > rows.length ? ` of ${totals[role]}` : ''}):`, ...rows.map((r) => briefLine(r)))
+  }
   if (lines.length === 1) lines.push('Nothing urgent waiting.')
+  if (totals.suppressed) lines.push(`(${totals.suppressed} resolved by live probe)`)
   return lines.join('\n')
 }
 
-export async function dispatch(store, house, { dryRun = true, now = Date.now(), sendThread = null, sendSelfNote = null, digest = false } = {}) {
+/**
+ * Probe-verified daily founder brief with separate delivery state (`brief_queued` / `brief_sent` / `brief_failed`).
+ * Retries cleanly if delivery fails; enforces max 1 sent brief per day per house.
+ */
+export async function brief(store, house, { dryRun = true, maxItems = 5, now = Date.now(), sendSelfNote = null, runProbe = null } = {}) {
   const at = new Date(now).toISOString(), day = at.slice(0, 10)
+  const works = board(store, house, { now })
+  const probeTargets = works.filter((w) => w.state === 'you' || w.state === 'review' || (isReady(w) && ['P0', 'P1'].includes(w.priority)))
+  const probeResolved = await runProbes(house, probeTargets, { runProbe })
+  const suppressed = new Set(probeResolved.keys())
+  const { picked, totals } = selectBriefItems(works, { maxItems, suppressed, exclude: house?.dispatch?.brief_exclude })
+  const text = buildDigest(house, works, { maxItems, suppressed })
+  const hash = mark([day, picked.map((p) => [p.role, p.item.id])])
+
+  const alreadySent = store.one("select 1 from log where what in ('digest', 'brief_sent') and at like ?", `${day}%`)
+  if (alreadySent) {
+    return { dryRun, sent: false, why: 'already sent today (max 1/day)', items: picked.map((p) => ({ role: p.role, id: p.item.id, priority: p.item.priority, due: p.item.due, score: p.item.score, bucket: p.item.bucket, title: p.item.title, yours: p.item.yours })), suppressed: [...probeResolved.entries()].map(([id, info]) => ({ id, ...info })), totals, text }
+  }
+  if (dryRun) {
+    return { dryRun: true, sent: false, items: picked.map((p) => ({ role: p.role, id: p.item.id, priority: p.item.priority, due: p.item.due, score: p.item.score, bucket: p.item.bucket, title: p.item.title, yours: p.item.yours })), suppressed: [...probeResolved.entries()].map(([id, info]) => ({ id, ...info })), totals, text }
+  }
+
+  store.log(at, null, 'brief_queued', 'dispatch', `${day} ${hash.slice(0, 8)} (${picked.length} items)`)
+  const deliverNote = sendSelfNote ?? (async (body) => {
+    const child = exec('client-desk', ['self-note'], { timeout: 30_000 })
+    child.child.stdin.end(body)
+    await child
+  })
+  try {
+    await deliverNote(text)
+    store.log(at, null, 'brief_sent', 'dispatch', `${day} ${hash.slice(0, 8)} (${picked.length} items)`)
+    return { dryRun: false, sent: true, items: picked.map((p) => ({ role: p.role, id: p.item.id, priority: p.item.priority, due: p.item.due, score: p.item.score, bucket: p.item.bucket, title: p.item.title, yours: p.item.yours })), suppressed: [...probeResolved.entries()].map(([id, info]) => ({ id, ...info })), totals, text }
+  } catch (error) {
+    store.log(at, null, 'brief_failed', 'dispatch', `${day} ${error.message.slice(0, 200)}`)
+    throw error
+  }
+}
+
+/**
+ * Unified cross-house founder brief (`<=maxItems` total across all non-fenced houses).
+ * Skips fenced/localOnly houses, deduplicates titles, numbers 1..N for easy voice reply, and logs delivery per house.
+ */
+export async function briefAll(entries, { dryRun = true, maxItems = 5, now = Date.now(), sendSelfNote = null, runProbe = null } = {}) {
+  const at = new Date(now).toISOString(), day = at.slice(0, 10)
+  const cap = Math.max(1, Number(maxItems) || 5)
+  const active = entries.filter(({ house }) => !house?.app?.localOnly && !house?.privacy?.fenced && !house?.dispatch?.exclude_from_all)
+  const pool = []
+  let suppressedCount = 0
+  const includedHouses = []
+  const alreadySentHouses = []
+
+  for (const { store, house } of active) {
+    if (store.one("select 1 from log where what in ('digest', 'brief_sent') and at like ?", `${day}%`)) {
+      alreadySentHouses.push(house.id)
+    }
+    includedHouses.push({ store, house })
+    const works = board(store, house, { now })
+    const probeTargets = works.filter((w) => w.state === 'you' || w.state === 'review' || (isReady(w) && ['P0', 'P1'].includes(w.priority)))
+    const probeResolved = await runProbes(house, probeTargets, { runProbe })
+    suppressedCount += probeResolved.size
+    const suppressed = new Set(probeResolved.keys())
+    const { picked } = selectBriefItems(works, { maxItems: cap * 2, suppressed, exclude: house?.dispatch?.brief_exclude })
+    for (const p of picked) pool.push({ ...p, houseId: house.id, houseTag: house.name.toUpperCase() })
+  }
+
+  const roleRank = { you: 0, review: 1, urgent: 2 }
+  pool.sort((a, z) => (roleRank[a.role] ?? 9) - (roleRank[z.role] ?? 9) || compareUrgency(a.item, z.item))
+
+  const picked = [], seenTitles = new Set()
+  for (const entry of pool) {
+    if (picked.length >= cap) break
+    const norm = String(entry.item.yours || entry.item.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    if (norm && seenTitles.has(norm)) continue
+    if (norm) seenTitles.add(norm)
+    picked.push(entry)
+  }
+
+  const names = includedHouses.map(({ house }) => house.name).join(' + ')
+  const lines = [`Task OS · ${names || 'Portfolio'} (${day})`]
+  if (picked.length) {
+    picked.forEach((entry, idx) => lines.push(briefLine(entry, idx)))
+  } else {
+    lines.push('Nothing urgent waiting.')
+  }
+  if (suppressedCount) lines.push(`(${suppressedCount} resolved by live probe)`)
+  const text = lines.join('\n')
+  const hash = mark([day, picked.map((p) => [p.houseId, p.role, p.item.id])])
+  const serializedItems = picked.map((p, idx) => ({ n: idx + 1, house: p.houseId, role: p.role, id: p.item.id, priority: p.item.priority, due: p.item.due, score: p.item.score, bucket: p.item.bucket, title: p.item.title, yours: p.item.yours }))
+
+  if (alreadySentHouses.length && alreadySentHouses.length === includedHouses.length) {
+    return { dryRun, sent: false, why: 'already sent today (max 1/day)', houses: includedHouses.map((e) => e.house.id), items: serializedItems, suppressed: suppressedCount, text }
+  }
+  if (dryRun) {
+    return { dryRun: true, sent: false, houses: includedHouses.map((e) => e.house.id), items: serializedItems, suppressed: suppressedCount, text }
+  }
+
+  for (const { store } of includedHouses) store.log(at, null, 'brief_queued', 'dispatch', `${day} ${hash.slice(0, 8)} (${picked.length} items, portfolio)`)
+  const deliverNote = sendSelfNote ?? (async (body) => {
+    const child = exec('client-desk', ['self-note'], { timeout: 30_000 })
+    child.child.stdin.end(body)
+    await child
+  })
+  try {
+    await deliverNote(text)
+    for (const { store } of includedHouses) store.log(at, null, 'brief_sent', 'dispatch', `${day} ${hash.slice(0, 8)} (${picked.length} items, portfolio)`)
+    return { dryRun: false, sent: true, houses: includedHouses.map((e) => e.house.id), items: serializedItems, suppressed: suppressedCount, text }
+  } catch (error) {
+    for (const { store } of includedHouses) store.log(at, null, 'brief_failed', 'dispatch', `${day} ${error.message.slice(0, 200)}`)
+    throw error
+  }
+}
+
+function loadOwners(cfg, folder) {
+  if (Array.isArray(cfg.owners) && cfg.owners.length) return cfg.owners
+  if (cfg.owners_json) {
+    const parsed = JSON.parse(fs.readFileSync(home(cfg.owners_json, folder), 'utf8'))
+    return Array.isArray(parsed) ? parsed : (parsed?.owners ?? [])
+  }
+  if (cfg.owners_file) return parseOwnersTable(fs.readFileSync(home(cfg.owners_file, folder), 'utf8'))
+  return []
+}
+
+function matchOwner(owners, work) {
+  const hay = `${work.project ?? ''} ${work.desk ?? ''} ${work.title ?? ''}`.toLowerCase()
+  const repos = new Set((work.places ?? []).map((p) => String(p.facts?.repo ?? '').toLowerCase()).filter(Boolean))
+  for (const entry of owners) {
+    if (!entry?.threadId) continue
+    if (Array.isArray(entry.repos) && entry.repos.some((r) => {
+      const low = String(r).toLowerCase()
+      return repos.has(low) || [...repos].some((have) => have.endsWith(`/${low}`))
+    })) return entry
+    if (Array.isArray(entry.projects) && entry.projects.some((p) => hay.includes(String(p).toLowerCase()))) return entry
+    if (Array.isArray(entry.keywords) && entry.keywords.some((kw) => {
+      try { return new RegExp(String(kw), 'iu').test(hay) } catch { return hay.includes(String(kw).toLowerCase()) }
+    })) return entry
+    if (!entry.repos && !entry.projects && !entry.keywords && entry.area && hay.includes(String(entry.area).toLowerCase())) return entry
+  }
+  return null
+}
+
+export async function dispatch(store, house, { dryRun = true, now = Date.now(), sendThread = null, sendSelfNote = null, runProbe = null, digest = false, maxItems = 5 } = {}) {
+  const at = new Date(now).toISOString()
   const works = board(store, house, { now })
   const cfg = house.dispatch ?? {}
   const minHours = Number(cfg.unclaimed_hours ?? 4)
-  const owners = cfg.owners_file ? parseOwnersTable(fs.readFileSync(home(cfg.owners_file, house.folder), 'utf8')) : []
+  const maxActions = Math.max(1, Number(cfg.max_actions ?? 3))
+  const owners = loadOwners(cfg, house.folder)
 
   // Dedup check: work+state already dispatched stays silent.
   const sent = new Set(store.all("select work, line from log where what = 'dispatched'").map((r) => `${r.work}\0${r.line?.split(' ')[0] ?? ''}`))
@@ -76,13 +321,13 @@ export async function dispatch(store, house, { dryRun = true, now = Date.now(), 
     if (w.days * 24 < minHours) return false
     if (sent.has(`${w.id}\0${w.state}`)) return false
     return true
-  }).sort((a, z) => priorityRank(a.priority) - priorityRank(z.priority) || (z.score ?? 0) - (a.score ?? 0))
+  }).sort(compareUrgency)
 
   const actions = [], skipped = []
   for (const work of candidates) {
-    const hay = `${work.project ?? ''} ${work.desk ?? ''} ${work.title}`.toLowerCase()
-    const owner = owners.find((entry) => hay.includes(entry.area.toLowerCase()))
+    const owner = matchOwner(owners, work)
     if (!owner) { skipped.push({ id: work.id, priority: work.priority, why: 'no owner thread matched (goes to daily digest)' }); continue }
+    if (actions.length >= maxActions) { skipped.push({ id: work.id, priority: work.priority, why: `capped at max_actions=${maxActions}` }); continue }
     const guard = cfg.guard_note ? `\nScope: ${cfg.guard_note}` : ''
     const message = `[Task OS dispatch] ${work.id} [${work.priority}] ${work.title}${work.left ? `\nMissing: ${work.left}` : ''}${guard}\nClaim first: take_work(id="${work.id}", who="<your name>", run="<this thread id>")`
     actions.push({ id: work.id, priority: work.priority, state: work.state, area: owner.area, threadId: owner.threadId, message })
@@ -105,22 +350,7 @@ export async function dispatch(store, house, { dryRun = true, now = Date.now(), 
 
   let digestResult = null
   if (digest) {
-    const alreadyToday = store.one("select 1 from log where what = 'digest' and at like ?", `${day}%`)
-    const text = buildDigest(house, works)
-    if (alreadyToday) {
-      digestResult = { sent: false, why: 'already sent today (max 1/day)', text }
-    } else if (dryRun) {
-      digestResult = { sent: false, dryRun: true, text }
-    } else {
-      const deliverNote = sendSelfNote ?? (async (body) => {
-        const child = exec('client-desk', ['self-note'], { timeout: 30_000 })
-        child.child.stdin.end(body)
-        await child
-      })
-      await deliverNote(text)
-      store.log(at, null, 'digest', 'dispatch', day)
-      digestResult = { sent: true, text }
-    }
+    digestResult = await brief(store, house, { dryRun, maxItems, now, sendSelfNote, runProbe })
   }
 
   return { dryRun, candidates: candidates.length, actions, skipped, executed, digest: digestResult }
