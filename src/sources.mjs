@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import { home } from './house.mjs'
+import { buildRepoMap, canonicalRepo, extractLeaseRefs, isFrozenLease } from './paths.mjs'
 import { normalizePriority } from './score.mjs'
 
 const DAY = 864e5
@@ -192,15 +193,15 @@ export async function github(one, { now }) {
     run(['gh', 'issue', 'list', '-R', repo, '--state', 'closed', '--search', `closed:>${since}`, '--limit', '400', '--json', 'number,title,url,closedAt,createdAt,stateReason']).then((text) => {
       for (const issue of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}#${issue.number}`, title: issue.title, state: 'closed', url: issue.url, moved_at: iso(issue.closedAt), asked_at: iso(issue.createdAt), facts: { repo, reason: issue.stateReason } })
     }),
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,url,updatedAt,createdAt,isDraft,closingIssuesReferences']).then((text) => {
-      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'open', url: pull.url, moved_at: iso(pull.updatedAt), asked_at: iso(pull.createdAt), facts: { repo, draft: pull.isDraft, closing: closingOf(pull, repo) } })
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,url,updatedAt,createdAt,isDraft,headRefName,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'open', url: pull.url, moved_at: iso(pull.updatedAt), asked_at: iso(pull.createdAt), facts: { repo, draft: pull.isDraft, headRefName: pull.headRefName ?? null, closing: closingOf(pull, repo) } })
     }),
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'merged', '--search', `merged:>${since}`, '--limit', '1000', '--json', 'number,title,url,mergedAt,createdAt,closingIssuesReferences']).then((text) => {
-      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'merged', url: pull.url, moved_at: iso(pull.mergedAt), asked_at: iso(pull.createdAt), facts: { repo, closing: closingOf(pull, repo) } })
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'merged', '--search', `merged:>${since}`, '--limit', '1000', '--json', 'number,title,url,mergedAt,createdAt,headRefName,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'merged', url: pull.url, moved_at: iso(pull.mergedAt), asked_at: iso(pull.createdAt), facts: { repo, headRefName: pull.headRefName ?? null, closing: closingOf(pull, repo) } })
     }),
     // Some teams land a change another way and close its page with a note ("Landed in #1127"). GitHub calls that closed, so the note is what counts.
-    run(['gh', 'pr', 'list', '-R', repo, '--state', 'closed', '--search', `is:unmerged closed:>${since}`, '--limit', '1000', '--json', 'number,title,url,closedAt,createdAt,comments,closingIssuesReferences']).then((text) => {
-      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'shut', url: pull.url, moved_at: iso(pull.closedAt), asked_at: iso(pull.createdAt), facts: { repo, closing: closingOf(pull, repo), last: (pull.comments?.at(-1)?.body ?? '').replace(/\s+/g, ' ').slice(0, 300) } })
+    run(['gh', 'pr', 'list', '-R', repo, '--state', 'closed', '--search', `is:unmerged closed:>${since}`, '--limit', '1000', '--json', 'number,title,url,closedAt,createdAt,headRefName,comments,closingIssuesReferences']).then((text) => {
+      for (const pull of JSON.parse(text)) out.push({ ref: `${repo.toLowerCase()}!${pull.number}`, title: pull.title, state: 'shut', url: pull.url, moved_at: iso(pull.closedAt), asked_at: iso(pull.createdAt), facts: { repo, headRefName: pull.headRefName ?? null, closing: closingOf(pull, repo), last: (pull.comments?.at(-1)?.body ?? '').replace(/\s+/g, ' ').slice(0, 300) } })
     }),
   ]))
   return out
@@ -266,71 +267,33 @@ export async function command(one, { folder }) {
   return out
 }
 
-/** Read-only active lease adapter (e.g. path lease plane JSON): surfaces live agent work without manual claims. */
+/** Read-only active lease adapter (e.g. path lease plane JSON): surfaces live agent work and frozen walls without manual claims. */
 export async function leases(one, { now, folder, house = null } = {}) {
   const text = one.run ? await run(one.run, { timeout: one.timeout ?? 20_000, cwd: folder }) : fs.readFileSync(home(one.file, folder), 'utf8')
   const parsed = JSON.parse(text)
   const list = Array.isArray(parsed) ? parsed : (parsed?.leases ?? [])
   const keep = keeps(one)
-  const repoFullMap = new Map()
-  for (const src of house?.sources ?? []) {
-    if (src?.kind !== 'github') continue
-    for (const full of src.repos ?? []) {
-      const clean = String(full).trim().toLowerCase()
-      if (!clean.includes('/')) continue
-      repoFullMap.set(clean, clean)
-      repoFullMap.set(clean.split('/').pop(), clean)
-    }
-  }
-  for (const [k, v] of Object.entries(one.repo_map ?? {})) {
-    const clean = String(v).trim().toLowerCase()
-    if (clean.includes('/')) repoFullMap.set(String(k).trim().toLowerCase(), clean)
-  }
-  const repos = Array.isArray(one.repos) ? new Set(one.repos.flatMap((r) => {
-    const low = String(r).trim().toLowerCase()
-    return low.includes('/') ? [low, low.split('/').pop()] : [low]
-  })) : null
+  const repoMap = buildRepoMap(house, { ...(one.repo_map ?? {}), ...(one.repo_aliases ?? {}) })
+  const allowedRepos = Array.isArray(one.repos)
+    ? new Set(one.repos.map((r) => canonicalRepo(r, { repoMap })).filter(Boolean))
+    : null
   const out = []
   for (const row of list) {
     const id = String(row.id ?? row.lease_id ?? '').trim()
     if (!id) continue
     const until = row.expires_at_iso ?? row.until ?? null
     if (until && Date.parse(until) <= now) continue
-    const rawRepo = row.repo ? String(row.repo).trim().toLowerCase() : null
-    const shortRepo = rawRepo ? rawRepo.split('/').pop() : null
-    if (repos && rawRepo && !repos.has(rawRepo) && !repos.has(shortRepo)) continue
-    const fullRepo = rawRepo ? (rawRepo.includes('/') ? rawRepo : (repoFullMap.get(shortRepo) ?? rawRepo)) : null
+    const fullRepo = canonicalRepo(row.repo, { repoMap })
+    // Strict house repo isolation: when `repos` is configured, never admit missing repos or unrelated org/repo matches.
+    if (allowedRepos) {
+      if (!fullRepo || !allowedRepos.has(fullRepo)) continue
+    }
     const paths = Array.isArray(row.paths) ? row.paths : (row.paths ? [String(row.paths)] : [])
     const title = String(row.goal ?? paths.join(', ') ?? id).replace(/\s+/g, ' ').trim().slice(0, 200)
     if (!keep(`${fullRepo ?? ''} ${row.owner ?? ''} ${title} ${paths.join(' ')}`)) continue
 
-    // Normalize bare PR numbers ("359", "#359"), canonical refs, full URLs, or "(PR 1741)" in goal into URL + owner/repo!N.
-    let url = null, prRef = null
-    const rawPr = row.pr != null && String(row.pr).trim() !== '' ? String(row.pr).trim() : null
-    if (rawPr) {
-      const urlMatch = rawPr.match(/^https?:\/\/github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/(\d+)/i)
-      const refMatch = rawPr.match(/^([a-z0-9_.-]+\/[a-z0-9_.-]+)[!#](\d+)$/i)
-      const numMatch = rawPr.match(/^#?(\d+)$/)
-      if (urlMatch) {
-        url = rawPr; prRef = `${urlMatch[1].toLowerCase()}!${urlMatch[2]}`
-      } else if (refMatch) {
-        prRef = `${refMatch[1].toLowerCase()}!${refMatch[2]}`
-        url = `https://github.com/${refMatch[1].toLowerCase()}/pull/${refMatch[2]}`
-      } else if (numMatch && fullRepo?.includes('/')) {
-        prRef = `${fullRepo}!${numMatch[1]}`
-        url = `https://github.com/${fullRepo}/pull/${numMatch[1]}`
-      } else if (/^https?:\/\//i.test(rawPr)) {
-        url = rawPr
-      }
-    } else if (fullRepo?.includes('/')) {
-      const goalPr = title.match(/\bPR\s*#?(\d+)\b/i)
-      if (goalPr) {
-        prRef = `${fullRepo}!${goalPr[1]}`
-        url = `https://github.com/${fullRepo}/pull/${goalPr[1]}`
-      }
-    }
-
-    const frozen = /^(?:frozen|dropped)\b/i.test(title) || /(?:freeze|dropped)$/i.test(String(row.owner ?? '').trim())
+    const { url, prRef, issueRef, workId } = extractLeaseRefs(row, fullRepo)
+    const frozen = isFrozenLease(row)
     out.push({
       ref: `${one.id}:${id}`,
       title,
@@ -345,6 +308,11 @@ export async function leases(one, { now, folder, house = null } = {}) {
         repo: fullRepo,
         branch: row.branch ?? null,
         pr_ref: prRef,
+        issue_ref: issueRef,
+        work_id: workId,
+        kind: row.kind ?? 'claimed',
+        machine: row.machine ?? null,
+        thread_id: row.thread_id ?? null,
         frozen,
         paths: paths.slice(0, 12),
         until: iso(until),

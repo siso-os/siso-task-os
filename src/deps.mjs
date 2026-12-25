@@ -68,3 +68,16 @@ export function graphOf(store, works) {
   const openNeeds = (id) => (needsMap.get(id) ?? []).filter((one) => !OVER.has(one.state))
   return { needsMap, freesMap, openNeeds, openFreesCount }
 }
+
+/** Pairs no round may join by itself: a person split them, or a plan names them apart (one waits for the other, however far down, or one piece waits for both). */
+export function apartPairs(store, works) {
+  const apart = new Set(), never = (a, b) => { apart.add(`${a} ${b}`); apart.add(`${b} ${a}`) }
+  for (const { ref } of store.all("select ref from kept where what = 'apart'")) never(...ref.split(' '))
+  const { needsMap } = graphOf(store, works), on = (id) => (needsMap.get(id) ?? []).map((one) => one.id)
+  for (const work of needsMap.keys()) {
+    const below = new Set(), next = on(work)
+    while (next.length) { const one = next.pop(); if (!below.has(one)) { below.add(one); never(work, one); next.push(...on(one)) } }
+    on(work).forEach((one, n, all) => all.slice(n + 1).forEach((other) => never(one, other)))
+  }
+  return apart
+}

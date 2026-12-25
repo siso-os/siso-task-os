@@ -30,16 +30,22 @@ const HELP = `task-os: every open piece of work, read from where it already happ
   task-os project [--send]      project verified client status (task-os.client-status.v1; dry-run by default)
   task-os brief [--all] [--send] capped (<=5) probe-verified daily founder brief (--all unifies non-fenced houses)
   task-os compass [--static]    compact (<=200 tok) directional compass (focus goal, fleet leases, top ready, drift)
+  task-os preflight --ask ".."  single-call collision, frozen-wall, and prior-failed-tries gate before editing
+  task-os checkpoint T-12       extend claim (--status going) or hand off/stuck (--failed ".." --next "..")
+  task-os split-work T-12       split parent work into subtasks (--parts "A|B|C") blocking parent until done
+  task-os observe --sha <sha>   zero-trust git landing observer: verifies ancestry on main and closes cited T-N
+  task-os fleet [--window 24]   live adoption radar (organic agent calls vs handshakes/hooks + T3 coverage)
+  task-os api [--host] [--port] zero-trust Tailscale/loopback Bearer-token JSON-RPC server (--token-dir <dir>)
   task-os dispatch [--send]     check P0/P1 owner-thread escalations (dry-run by default; --digest for self-note)
   task-os benchmark [--rounds]  measure warm gather latency p95 & RSS against <15s / <500 MB gates
-  task-os serve                 the page, on this machine (--port 5495)   task-os mcp        the door for agents
+  task-os serve                 the page, on this machine (--port 5495)   task-os mcp [--remote <url>]  the door for agents
   task-os app                   the house's own app: screens & sync       task-os app link / app agent <name>
   task-os demo                  a made-up harbour, to look around in
   task-os init <name> <folder>  a new house: its settings and database live there, never in the package
 
 Several houses on one machine: --house <name>. What is read, and from where: house.json (docs/HOUSE.md).`
 
-const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit', 'max', 'id', 'repo']
+const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit', 'max', 'id', 'repo', 'ask', 'paths', 'status', 'note', 'failed', 'next', 'parts', 'sha', 'dir', 'window', 'host', 'token-dir', 'token-file', 'remote', 'coordinator', 'check-id', 'request-id']
 const BOOL_OPTS = ['json', 'help', 'force', 'version', 'follow', 'send', 'digest', 'warm', 'person', 'all', 'static']
 const { values: flag, positionals: said } = parseArgs({
   allowPositionals: true,
@@ -47,7 +53,7 @@ const { values: flag, positionals: said } = parseArgs({
 })
 
 // Words that are no verb are looked for: "task-os phone test" is "task-os list phone test". With a T-12 behind it, it was a verb spelt wrong.
-const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'take', 'claim', 'heartbeat', 'release', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
+const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'take', 'claim', 'heartbeat', 'release', 'checkpoint', 'split-work', 'preflight', 'observe', 'fleet', 'api', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
 const [verb, ...rest] = said.length && !VERBS.includes(said[0]) && !said.some((word) => /^T-\d+$/i.test(word)) ? ['list', ...said] : said
 const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) : value), by = flag.by ?? process.env.TASK_OS_BY ?? 'command line'
 
@@ -65,23 +71,50 @@ async function main() {
     if (flag.follow) followCode()
     return server(open).listen(port, '127.0.0.1', () => print(`${open.map((one) => one.name).join(' and ')}: http://localhost:${port}`))
   }
+  if (verb === 'api') {
+    const { createApiServer } = await import('../src/api.mjs')
+    const { home } = await import('../src/house.mjs')
+    const open = (flag.house ? flag.house.split(',') : Object.keys(houses())).map(openHouse)
+    if (!open.length) throw new Error('No house on this machine yet: task-os init <name> <folder>')
+    const host = flag.host ?? '127.0.0.1'
+    const port = Number(flag.port ?? 18442)
+    const tokenDir = home(flag['token-dir'] ?? '~/.config/task-os/tokens')
+    const { server, mounted, coordinator, busy } = createApiServer(open, { host, tokenDir, coordinator: flag.coordinator })
+    if (!mounted.length) throw new Error(`No non-fenced house with a token in ${tokenDir} could be mounted`)
+    if (flag.follow) followCode(busy)
+    return server.listen(port, host, () => console.error(`task-os api (${coordinator}) listening on http://${host}:${port} · houses: ${mounted.join(', ')}`))
+  }
+  if (verb === 'mcp' && flag.remote) {
+    const { listenRemote } = await import('../src/api.mjs')
+    const { home } = await import('../src/house.mjs')
+    const tokenFile = flag['token-file'] ? home(flag['token-file']) : null
+    const token = process.env.TASK_OS_TOKEN ?? (tokenFile && fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, 'utf8').trim() : null)
+    return listenRemote({ url: flag.remote, token, coordinator: flag.coordinator ?? null })
+  }
   if (verb === 'brief' && flag.all && !flag.house) {
     const { briefAll } = await import('../src/dispatch.mjs')
     const entries = Object.keys(houses()).map((name) => { const house = openHouse(name); return { house, store: openStore(house.db) } })
     const out = await briefAll(entries, { dryRun: !flag.send, maxItems: Number(flag.max ?? 5) })
     return print(flag.json ? out : `${out.dryRun ? '[DRY RUN] ' : out.sent ? '[SENT] ' : `[SKIPPED: ${out.why}] `}${out.text}`)
   }
-  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'ready', 'goals', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app'].includes(verb))) {
+  if (!flag.house && Object.keys(houses()).length > 1 && (!verb || ['list', 'ready', 'goals', 'gather', 'guess', 'project', 'brief', 'compass', 'fleet', 'dispatch', 'benchmark', 'app'].includes(verb))) {
     for (const name of Object.keys(houses())) { const house = openHouse(name); if (!flag.json) print(`\n# ${house.name}`); await one(house) }
     return
   }
   return one(openHouse(flag.house))
 }
 
-/** `serve --follow`: stops when its own code is replaced, so whatever keeps it running starts the new one. */
-function followCode() {
+/** `--follow`: stops when its own code is replaced, so whatever keeps it running starts the new one. An answer under way goes out first. */
+function followCode(busy = () => false) {
   const root = path.join(import.meta.dirname, '..'), now = () => ['src', 'web'].flatMap((folder) => fs.readdirSync(path.join(root, folder)).map((name) => fs.statSync(path.join(root, folder, name)).mtimeMs)).join(), had = now()
-  setInterval(() => { let same = true; try { same = now() === had } catch { /* half way through being replaced */ } if (!same) process.exit(0) }, 60_000).unref()
+  const look = setInterval(() => {
+    let same = true
+    try { same = now() === had } catch { /* half way through being replaced */ }
+    if (same) return
+    clearInterval(look)
+    const latest = Date.now() + 180_000, leave = () => { if (busy() && Date.now() < latest) setTimeout(leave, 250); else process.exit(0) }
+    leave()
+  }, 60_000).unref()
 }
 
 async function one(house) {
@@ -134,11 +167,49 @@ async function one(house) {
   if (verb === 'due') return print(show(verbs.due(store, { id: rest[0], due: rest[1] ?? flag.due, by })))
   if (verb === 'goal') return print(show(verbs.goal(store, { id: rest[0], goal: rest[1] ?? flag.goal, by })))
   if (verb === 'triage') return print(show(verbs.triage(store, { id: rest[0], action: flag.action ?? rest[1] ?? 'accept', distance: flag.distance, into: flag.into, until: flag.until, why: flag.why, proof: flag.proof, by, person: true, house })))
-  if (verb === 'claim') { const c = verbs.claim(store, { id: rest[0], who: flag.who ?? by, run: flag.run ?? flag.who ?? by, by: flag.who ?? by, person: flag.person }); return print(flag.json ? c : `${c.id} claimed (token ${c.token}, until ${new Date(c.until).toISOString()})`) }
+  if (verb === 'claim') { const c = verbs.claim(store, { id: rest[0], who: flag.who ?? by, run: flag.run ?? flag.who ?? by, via: 'cli', house, by: flag.who ?? by, person: flag.person, request_id: flag['request-id'] }); return print(flag.json ? c : `${c.id} claimed (token ${c.token}, until ${new Date(c.until).toISOString()})`) }
   if (verb === 'heartbeat') { const c = verbs.heartbeat(store, { id: rest[0], token: flag.token ? Number(flag.token) : undefined, run: flag.run, by }); return print(flag.json ? c : `${c.work} extended until ${new Date(c.until).toISOString()}`) }
+  if (verb === 'checkpoint') {
+    const out = verbs.checkpoint(store, {
+      id: rest[0],
+      status: flag.status ?? 'going',
+      note: flag.note ?? (rest.slice(1).join(' ') || null),
+      failed: flag.failed ? flag.failed.split('|').map((s) => s.trim()).filter(Boolean) : [],
+      next: flag.next ?? null,
+      token: flag.token ? Number(flag.token) : undefined,
+      run: flag.run,
+      by,
+      request_id: flag['request-id'],
+    })
+    return print(flag.json ? out : `${out.id} checkpoint (${out.status})${out.released ? ' — released' : ` until ${out.until}`}`)
+  }
+  if (verb === 'split-work') {
+    const parts = flag.parts ? flag.parts.split('|').map((s) => s.trim()).filter(Boolean) : rest.slice(1)
+    const out = verbs.splitWork(store, { id: rest[0], parts, house, by, request_id: flag['request-id'] })
+    return print(flag.json ? out : `${out.parent} split into ${out.children.join(', ')}`)
+  }
+  if (verb === 'preflight') {
+    const out = verbs.preflight(store, house, {
+      ask: flag.ask ?? (rest.join(' ') || ''),
+      id: flag.id ?? null,
+      repo: flag.repo ?? null,
+      paths: flag.paths ? flag.paths.split(',').map((s) => s.trim()).filter(Boolean) : [],
+      run: flag.run ?? null,
+    })
+    return print(flag.json ? out : `PREFLIGHT action=${out.action}${out.repo ? ` · repo=${out.repo}` : ''}${out.walls.length ? `\nWALLS: ${out.walls.map((w) => `${w.id}: ${w.reason}`).join(' | ')}` : ''}${out.collisions.length ? `\nCOLLISIONS: ${out.collisions.map((c) => `${c.who} (${c.reason})`).join(' | ')}` : ''}${out.packet ? `\n\n${out.packet}` : ''}`)
+  }
+  if (verb === 'observe') {
+    const out = verbs.observe(store, house, { sha: flag.sha ?? rest[0], repo: flag.repo ?? null, dir: flag.dir ?? null })
+    return print(flag.json ? out : `Observed ${out.sha.slice(0, 10)} on ${out.base}: closed ${out.closed.length ? out.closed.join(', ') : 'none'}${out.skipped.length ? ` (skipped ${out.skipped.map((s) => s.id).join(', ')})` : ''}`)
+  }
+  if (verb === 'fleet') {
+    const { fleetReport, formatFleet } = await import('../src/fleet.mjs')
+    const out = fleetReport(store, house, { windowHours: Number(flag.window ?? 24) })
+    return print(flag.json ? out : formatFleet(out))
+  }
   if (verb === 'release') return print(show(verbs.release(store, { id: rest[0], token: flag.token ? Number(flag.token) : undefined, run: flag.run, force: flag.force, person: flag.person, by })))
   if (['done', 'drop', 'later', 'open', 'take', 'split', 'move', 'name'].includes(verb)) {
-    return print(show(verbs[verb](store, { id: rest[0], title: rest.slice(1).join(' '), proof: flag.proof, why: flag.why, who: flag.who, run: flag.run, token: flag.token ? Number(flag.token) : undefined, distance: flag.distance, until: flag.until, person: flag.person, house, by })))
+    return print(show(verbs[verb](store, { id: rest[0], title: rest.slice(1).join(' '), proof: flag.proof, checkId: flag['check-id'], why: flag.why, who: flag.who, run: flag.run, token: flag.token ? Number(flag.token) : undefined, distance: flag.distance, until: flag.until, person: flag.person, house, by, request_id: flag['request-id'] })))
   }
   if (verb === 'gather') {
     const report = await gather(store, house, { most: Number(flag.most ?? 60), say: (words) => flag.json || console.error(words) })

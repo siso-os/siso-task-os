@@ -28,7 +28,10 @@ export function page(one, house) {
   return [
     `${one.id} · ${one.priority ? `[${one.priority}] ` : ''}${one.title}`,
     `${STATE_WORDS[one.state]}: ${one.why}. ${DISTANCE_WORDS[one.distance]}.${one.who ? ` With ${one.who}.` : ''}${one.desk && !one.who ? ` Desk: ${one.desk}.` : ''}`,
-    one.claim && `Held by ${one.claim.who} (run ${one.claim.run}, token ${one.claim.token}) until ${one.claim.until}`,
+    one.claim && `Held by ${one.claim.who} until ${one.claim.until}`,
+    one.contract && `Contract: wall=${one.contract.wall}, grade=${one.contract.grade}${one.contract.repo ? `, repo=${one.contract.repo}` : ''}`,
+    one.frozenWalls?.length && `Frozen wall: ${one.frozenWalls.map((w) => `${w.id} (${w.reason})`).join('; ')}`,
+    one.peerCollisions?.length && `Peer activity: ${one.peerCollisions.map((c) => `${c.who} (${c.reason})`).join('; ')}`,
     one.score != null && `Score: ${one.score}${parts ? ` (${parts})` : ''}`,
     one.due && `Due: ${one.due.slice(0, 10)}`,
     one.said_until && `Wakes: ${one.said_until.slice(0, 10)}`,

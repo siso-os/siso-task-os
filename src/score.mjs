@@ -131,7 +131,16 @@ export function scoreBoard(works, { now = Date.now(), quiet = QUIET, freesMap = 
   return byId
 }
 
-export const isReady = (work) => READY_STATES.has(work.state) && !(work.blockedBy?.length) && !work.claim
+export const isReady = (work) => (
+  READY_STATES.has(work.state)
+  && !(work.blockedBy?.length)
+  && !work.claim
+  && work.canHandOut !== false
+  && !work.private
+  && !work.yours
+  && (work.contract?.wall ?? 'agent') === 'agent'
+  && !(work.frozenWalls?.length)
+)
 
 /** Compare items for founder/ready ordering: priority first (explicit P0/P1), then nearest due date, then score desc. */
 export function compareUrgency(a, z) {
@@ -147,10 +156,11 @@ export function compareUrgency(a, z) {
  * Return ready items ordered by score with protected far-work turn share (14 near, 4 year, 2 far per 20).
  * Empty buckets yield their slots to the highest-scoring remaining items so nothing is wasted.
  */
-export function readyQueue(works, { limit = 60, quota = true, distance = null, project = null, find = null } = {}) {
+export function readyQueue(works, { limit = 60, quota = true, distance = null, project = null, find = null, onlyCheckable = false } = {}) {
   const words = find ? find.toLowerCase().split(/\s+/).filter(Boolean) : []
   const pool = works.filter((one) => {
     if (!isReady(one)) return false
+    if (onlyCheckable && one.contract?.grade !== 'checkable') return false
     if (distance && one.distance !== distance) return false
     if (project && (one.project ?? '').toLowerCase() !== project.toLowerCase()) return false
     if (words.length && !words.every((w) => `${one.id} ${one.title} ${one.left ?? ''} ${one.project ?? ''}`.toLowerCase().includes(w))) return false

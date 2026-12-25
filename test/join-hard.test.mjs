@@ -46,6 +46,14 @@ test('hardJoin writes links, joins exact identities, binds a non-make PR, preser
   store.close()
 })
 
+test('a PR two agents claim ties itself to their pieces and never makes the two pieces one', () => {
+  const store = openStore(':memory:'), house = { id: 'quay', name: 'Quay' }, join = () => hardJoin(store, house, at, joinWork)
+  const [mast, keel] = ['Mend the mast', 'Tar the keel'].map((title) => verbs.add(store, { title, repo: 'quay/harbour', now: at }))
+  for (const [n, work] of [mast, keel].entries()) store.run("insert into place (source, ref, work, title, state, seen_at, facts) values ('leases', ?, null, 'work in #21', 'running', ?, ?)", `lease-${n}`, at, JSON.stringify({ lease_id: `lease-${n}`, work_id: work, repo: 'quay/harbour', pr_ref: 'quay/harbour!21', who: 'Mara' }))
+  join(); assert.equal(store.all("select work from place where source = 'leases'").map((one) => one.work).join(), `${mast},${keel}`)
+  assert.equal(join().joined, 0); assert.equal(store.all('select id from work where joined is null').length, 2); store.close()
+})
+
 test('chat-pr links remain available to the check candidate scan', () => {
   const store = openStore(':memory:'), id = verbs.add(store, { title: 'Finish Harbour issue #13', now: at })
   store.run("insert into link values (?,?,?,?,?,?)", id, 'chat-pr', 'quay/harbour!13', 'chat-pr', 1, at)

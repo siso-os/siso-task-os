@@ -7,7 +7,7 @@ import path from 'node:path'
 import { openStore } from '../src/store.mjs'
 import { addEdge, graphOf } from '../src/deps.mjs'
 import { scoreBoard, readyQueue } from '../src/score.mjs'
-import { renewRunningClaims } from '../src/gather.mjs'
+import { gather, renewRunningClaims } from '../src/gather.mjs'
 import { call } from '../src/mcp.mjs'
 import { verbs, verifyProof } from '../src/say.mjs'
 
@@ -62,4 +62,15 @@ test('four child writers add one hundred unique IDs and twenty claims', async (t
   const source = `import { openStore } from ${JSON.stringify(new URL('../src/store.mjs', import.meta.url).pathname)}; import { verbs } from ${JSON.stringify(new URL('../src/say.mjs', import.meta.url).pathname)}; const s=openStore(process.argv[1]); for(let i=0;i<25;i++) verbs.add(s,{title:'child',now:'2026-12-24'}); s.close()`
   await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve, reject) => { const p = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', source, file]); p.on('exit', (code) => code ? reject(new Error(`child ${code}`)) : resolve()) })))
   const store = openStore(file), rows = store.all('select id from work'); assert.equal(rows.length, 100); const ids = new Set(rows.map((r) => r.id)); assert.equal(ids.size, 100); for (const id of rows.slice(0, 20).map((r) => r.id)) verbs.claim(store, { id, who: 'Mara', run: `r-${id}`, now: at }); assert.equal(store.all('select * from claim').length, 20); store.close()
+})
+
+test('what a plan names apart is never folded together, not by the reader and not by a shared number', async () => {
+  const store = openStore(':memory:'), house = { id: 'quay', name: 'Quay', people: ['Mara'], sources: [] }
+  const whole = add(store, 'Every shed is painted within a day quay/harbour#7'), north = add(store, 'The north shed is painted within a day quay/harbour#7'), south = add(store, 'The south shed is painted within a day quay/harbour#7'), tar = add(store, 'The south shed is tarred before it is painted within a day'), twice = add(store, 'The south shed is painted within one day')
+  verbs.need(store, { id: whole, needs: north, now: at }); verbs.need(store, { id: whole, needs: south, now: at }); verbs.need(store, { id: south, needs: tar, now: at })
+  // A reader that calls everything the same: it may join only what no plan names apart.
+  const ask = async (question) => [...question.matchAll(/^(\d+)\. .*\n {3}(?:stays, )?(T-\d+):/gm)].map(([, n, id]) => ({ n: Number(n), same: id, into: id }))
+  await gather(store, house, { now: at, ask })
+  const into = Object.fromEntries(store.all('select id, joined from work').map((one) => [one.id, one.joined]))
+  assert.deepEqual([into[whole], into[north], into[south]], [null, null, null]); assert.ok(![whole, south].includes(into[tar])); assert.ok(into[twice]); store.close()
 })

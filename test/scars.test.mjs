@@ -21,6 +21,9 @@ const mutations = [
   ['open-fails-on-closed-place', 'say.mjs', /update work set said_state = 'open'/, 'update work set said_state = null', 'v3.test.mjs'],
   ['projection-leaks-private', 'project.mjs', /const isPrivate = work\.private === true \|\| \(work\.places \?\? \[\]\)\.some\(\(place\) => place\.facts\?\.private === true \|\| place\.private === true\)/, 'const isPrivate = false', 'project.test.mjs'],
   ['projection-unverified-done-claims-built', 'project.mjs', /else if \(mergedPrs\.length > 0 \|\| buildProofs\.length > 0\)/, "else if (mergedPrs.length > 0 || buildProofs.length > 0 || work.state === 'done')", 'project.test.mjs'],
+  ['agent-claim-pollutes-said-who', 'say.mjs', /if \(person\) \{\n        store\.run\('update work set said_who = \?, said_at = \?, said_from = \? where id = \?', holder, at, by \?\? holder, had\.id\)/, "if (true) {\n        store.run('update work set said_who = ?, said_at = ?, said_from = ? where id = ?', holder, at, by ?? holder, had.id)", 'v4-revolution.test.mjs'],
+  ['system-file-proof-accepted', 'say.mjs', /if \(file && isSystemFilePath\(file\)\) \{/, 'if (false && file && isSystemFilePath(file)) {', 'v4-revolution.test.mjs'],
+  ['api-mounts-fenced-house', 'api.mjs', /if \(house\?\.privacy\?\.fenced === true \|\| house\?\.app\?\.localOnly === true && house\?\.privacy\?\.fenced\) continue/, 'if (false) continue', 'v4-revolution.test.mjs'],
 ]
 function run(dir, file) { return spawnSync('/bin/sh', ['-c', `cd ${JSON.stringify(dir)} && /opt/homebrew/bin/node --no-warnings test/${file}`], { encoding: 'utf8', timeout: 20000 }) }
 test('each planted structural bug makes its targeted gate fail', (t) => {
