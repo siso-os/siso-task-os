@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { answerAsync } from './mcp.mjs'
+import { houseRequest } from './house-api.mjs'
 import { openStore } from './store.mjs'
 
 const MAX_BODY_BYTES = 256 * 1024
@@ -44,7 +45,7 @@ function tokenEquals(provided, expected) {
 }
 
 function loadHouseToken(houseId, { tokens = {}, tokenDir = null } = {}) {
-  if (tokens[houseId]) return String(tokens[houseId]).trim()
+  if (Object.hasOwn(tokens, houseId) && tokens[houseId]) return String(tokens[houseId]).trim()
   if (tokenDir) {
     const file = path.join(tokenDir, `${houseId}.token`)
     if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8').trim()
@@ -60,12 +61,13 @@ function readJsonBody(req) {
       total += chunk.length
       if (total > MAX_BODY_BYTES) {
         reject(Object.assign(new Error('request body too large'), { statusCode: 413 }))
-        req.destroy()
+        // Drain the remaining bytes so the client receives the 413.
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (total > MAX_BODY_BYTES) return
       const raw = Buffer.concat(chunks).toString('utf8')
       if (!raw.trim()) return resolve({})
       try { resolve(JSON.parse(raw)) } catch { reject(Object.assign(new Error('invalid JSON body'), { statusCode: 400 })) }
@@ -85,9 +87,14 @@ export function createApiServer(houseEntries, {
   tokenDir = null,
   coordinator = `task-os-${os.hostname()}`,
   stores = null,
+  isolatedHouse = process.env.TASK_OS_ISOLATED_HOUSE,
 } = {}) {
   if (!isSafeBindHost(host)) {
     throw new Error(`Refusing to bind task-os api to non-loopback/non-Tailscale host "${host}"`)
+  }
+  if (isolatedHouse !== undefined && (typeof isolatedHouse !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(isolatedHouse)
+    || houseEntries.filter((house) => house.id === isolatedHouse).length !== 1)) {
+    throw new Error('Invalid or ambiguous isolated house')
   }
   const mounted = new Map()
   const stats = new Map()
@@ -96,15 +103,21 @@ export function createApiServer(houseEntries, {
 
   for (let i = 0; i < houseEntries.length; i++) {
     const house = houseEntries[i]
+    if (isolatedHouse !== undefined && house.id !== isolatedHouse) continue
     // Hard fence: privacy.fenced houses are NEVER mounted on the network API.
     if (house?.privacy?.fenced === true || house?.app?.localOnly === true && house?.privacy?.fenced) continue
     const token = loadHouseToken(house.id, { tokens, tokenDir })
+    if (isolatedHouse !== undefined && !/^[a-zA-Z0-9._~+/-]{32,}=*$/.test(token ?? '')) {
+      throw new Error('Isolated house requires a bearer token of at least 32 characters')
+    }
     if (!token) continue
     const store = stores?.[i] ?? openStore(house.db)
     mounted.set(house.id, { house, store, token, ownsStore: !stores?.[i] })
     stats.set(house.id, { handshakes: 0, discovery: 0, toolCalls: 0, toolWrites: 0, toolErrors: 0 })
   }
 
+  const isolated = mounted.get(isolatedHouse)
+  if (isolatedHouse !== undefined && !isolated) throw new Error('Cannot serve a fenced house')
   const send = (res, status, body) => {
     const text = JSON.stringify(body)
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) })
@@ -112,9 +125,26 @@ export function createApiServer(houseEntries, {
   }
 
   const srv = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+    let url
+    try { url = new URL(req.url ?? '/', 'http://localhost') }
+    catch { return send(res, 400, { error: 'invalid URL' }) }
     const auth = String(req.headers.authorization ?? '')
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : null
+
+    // Exclusive route table. Even local callers cannot reach health, RPC or the board.
+    if (isolated) {
+      res.setHeader('cache-control', 'no-store')
+      if (!bearer) return send(res, 401, { error: 'missing bearer token' })
+      if (!tokenEquals(bearer, isolated.token)) return send(res, 403, { error: 'forbidden' })
+      answering++
+      try {
+        const [status, body] = await houseRequest(isolated, req, url, readJsonBody)
+        return send(res, status, body)
+      } catch (error) {
+        const status = error.statusCode ?? 500
+        return send(res, status, { error: status === 500 ? 'request failed' : error.message })
+      } finally { answering-- }
+    }
 
     if (req.method === 'GET' && url.pathname === '/health') {
       const remote = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
