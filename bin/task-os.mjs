@@ -59,6 +59,16 @@ const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) 
 
 async function main() {
   if (flag.help || verb === 'help') return print(HELP)
+  const isolated = process.env.TASK_OS_ISOLATED_HOUSE
+  if (isolated !== undefined) {
+    if (verb !== 'api' || flag.all || (flag.house !== undefined && flag.house !== isolated)) {
+      throw new Error('Isolated mode requires api with only the configured house')
+    }
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(isolated) || !Object.hasOwn(houses(), isolated)) {
+      throw new Error('Invalid or unregistered TASK_OS_ISOLATED_HOUSE')
+    }
+    flag.house = isolated
+  }
   if (verb === 'demo') {
     const { server } = await import('../src/serve.mjs'), house = { ...openHouse(path.join(import.meta.dirname, '../examples/quay/house.json')), db: ':memory:' }, store = openStore(house.db), port = Number(flag.port ?? 5494)
     await gather(store, house)

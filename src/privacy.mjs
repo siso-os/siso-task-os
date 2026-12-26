@@ -43,7 +43,7 @@ export function cachedPrivate(store, item, hash = null) {
 }
 
 /**
- * Pure fail-closed decision: may `item` be serialized to `destination` ('cloud' | 'local')?
+ * Pure fail-closed decision: may `item` be serialized to `destination` ('cloud' | 'local' | 'house')?
  * Returns `{ allow: boolean, reason: string, stripQuote: boolean }`.
  */
 export function privacyDecision(item, house, { store, destination, address, isPrivateCheck } = {}) {
@@ -63,7 +63,7 @@ export function privacyDecision(item, house, { store, destination, address, isPr
 
   // 3. `never` regexes block unconditionally across every field, for every destination.
   const allText = [
-    item?.title, item?.left, item?.left_over, item?.quote, item?.project, item?.about, item?.yours, item?.proof,
+    dest === 'house' && item?.who, item?.title, item?.left, item?.left_over, item?.quote, item?.project, item?.about, item?.yours, item?.proof,
     ...(item?.places ?? []).flatMap((place) => [place?.title, place?.url, place?.ref, typeof place?.facts === 'string' ? place.facts : JSON.stringify(place?.facts ?? {})]),
   ].filter(Boolean).join('\n')
   if (never.list.some((re) => re.test(allText))) return { allow: false, reason: 'never-fence', stripQuote: true }
@@ -77,6 +77,14 @@ export function privacyDecision(item, house, { store, destination, address, isPr
   // 6. Cloud destination: check `app.home` word-boundary list over title, left, project, URLs and facts.
   const homeRes = compileHomeWords(app.home)
   if (homeRes.some((re) => re.test(allText))) return { allow: false, reason: 'home-word', stripQuote: true }
+
+  // The authenticated house API stays inside the house. Keep explicit privacy fences
+  // and home words, without requiring cloud export approval for every local task.
+  if (dest === 'house') {
+    const verdict = store.kept('home', item.id, mark([item.title, item.left ?? '']))
+    if (verdict === true) return { allow: false, reason: 'marked-private', stripQuote: true }
+    return { allow: true, reason: 'house-api', stripQuote: true }
+  }
 
   // 7. Cloud destination: fail closed unless the item has a cached `isPrivate === false` verdict.
   const priv = isPrivateCheck ? isPrivateCheck(item) : cachedPrivate(store, item)
