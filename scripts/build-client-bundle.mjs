@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process'
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 const root = path.join(import.meta.dirname, '..')
 const targets = ['darwin-arm64', 'darwin-x64', 'linux-amd64']
@@ -56,7 +55,7 @@ export function verifyBundle(arch, dir, publicKey) {
   return info
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.filename === fs.realpathSync(process.argv[1])) {
   const [action, arch, dir, key] = process.argv.slice(2)
   if (!['build', 'verify'].includes(action) || !key) throw new Error('Usage: build-client-bundle.mjs build|verify ARCH DIR KEY.pem')
   if (action === 'build') build(arch, dir, createPrivateKey(fs.readFileSync(key)))

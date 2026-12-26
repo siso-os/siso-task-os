@@ -46,3 +46,15 @@ test('verification rejects substituted keys and modified archives, metadata or c
     fs.writeFileSync(dest, original)
   }
 })
+
+test('a linked CLI builds and verifies an installable package outside the checkout', (t) => {
+  const dir = folder(t), cli = path.join(dir, 'release.mjs')
+  fs.symlinkSync(path.resolve('scripts/build-client-bundle.mjs'), cli)
+  fs.writeFileSync(path.join(dir, 'sign.pem'), privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 })
+  fs.writeFileSync(path.join(dir, 'verify.pem'), publicKey.export({ format: 'pem', type: 'spki' }))
+  const run = (...args) => execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8' })
+  run(cli, 'build', 'darwin-x64', 'out', 'sign.pem')
+  run(cli, 'verify', 'darwin-x64', 'out', 'verify.pem')
+  execFileSync('tar', ['-xf', 'out/task-os-darwin-x64.tar'], { cwd: dir })
+  assert.match(run('bin/task-os.mjs', 'help'), /task-os api/)
+})
