@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **Moved to [siso-os/agent-os](https://github.com/siso-os/agent-os)** (MIT).
+> This repository has been consolidated into [`work/task-os/`](https://github.com/siso-os/agent-os/tree/main/work/task-os).
+> Consolidated commit pinned in [`SOURCES.json`](https://github.com/siso-os/agent-os/blob/main/SOURCES.json): [`3b1b6ee782`](https://github.com/siso-os/siso-task-os/commit/3b1b6ee782414db30f43ff2035e01de48d961e8d).
+> Active development, issues, and pull requests now live in `siso-os/agent-os`; this legacy repository is frozen for archival.
+
 <p align="center"><img src="docs/page.webp" alt="Task OS open in a browser: a big line says how many things got lost, and a row of coloured dots shows all the work from now to a hundred years away" width="900"></p>
 
 # Task OS
